@@ -82,7 +82,7 @@ function bytesToHex(b: Uint8Array): string {
 
 const DEPLOYER_ADDR = hexToBytes(DEPLOYER);
 
-export function makeRevmBackend(): EvmBackend {
+export function makeRevmBackend(file = 'revm.wasm'): EvmBackend {
 	let evm: Revm | undefined;
 	let store: MemoryStore | undefined;
 
@@ -127,7 +127,10 @@ export function makeRevmBackend(): EvmBackend {
 	}
 
 	return {
-		name: 'revm-wasm (full: CREATE + committing txs + eth_call)',
+		name:
+			file === 'revm.wasm'
+				? 'revm-wasm (full: CREATE + committing txs + eth_call)'
+				: `${file} behind the revm-wasm ABI, SPIKE (full: CREATE + committing txs + eth_call)`,
 
 		async setup() {
 			// Fresh state per run; the deployer is the only pre-funded account.
@@ -140,7 +143,7 @@ export function makeRevmBackend(): EvmBackend {
 			evm = await createRevm({
 				// Compiled ONCE per page and shared with the node's revm-engine row;
 				// see ./revm-wasm-module.ts. Each run still gets its own instance.
-				wasm: await compiledRevmModule(),
+				wasm: await compiledRevmModule(file),
 				state: store,
 				spec: Spec.CANCUN,
 				chainId: CHAIN_ID,

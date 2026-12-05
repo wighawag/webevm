@@ -27,6 +27,7 @@ import {
 	makeSlimNodeRevmEngineBackend,
 	makeSlimNodeComputeStateRootBackend,
 	makeSlimNodeRevmEngineComputeStateRootBackend,
+	makeSlimNodeEvm2EngineBackend,
 } from './backend-slim-node.js';
 import {makeRevmBackend} from './backend-revm.js';
 import {runRootUpdate, type RootUpdateEngine} from './root-update.js';
@@ -59,6 +60,10 @@ const BACKENDS: Record<string, () => EvmBackend> = {
 	'webevm-computestateroot': makeSlimNodeComputeStateRootBackend,
 	'webevm-revm-engine-computestateroot':
 		makeSlimNodeRevmEngineComputeStateRootBackend,
+	// SPIKE rows: evm2 behind revm-wasm's ABI. Only listed in BACKENDS (and its
+	// wasm only served) when the spec runs with EVM2_WASM set.
+	'webevm-evm2-engine': makeSlimNodeEvm2EngineBackend,
+	evm2: () => makeRevmBackend('evm2.wasm'),
 };
 
 const cut: CodeUnderTest = {

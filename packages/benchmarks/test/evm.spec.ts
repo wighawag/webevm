@@ -51,6 +51,10 @@ const BACKENDS = [
 	// already asserted.
 	'webevm-computestateroot',
 	'webevm-revm-engine-computestateroot',
+	// SPIKE (docs/spikes/evm2-and-kingfisher-as-wasm-engines/): evm2 behind
+	// revm-wasm's ABI, on the node and raw. Opt-in, so the default suite is
+	// unchanged: `EVM2_WASM=/path/to/evm2.wasm pnpm test`.
+	...(process.env.EVM2_WASM ? (['webevm-evm2-engine', 'evm2'] as const) : []),
 ] as const;
 
 // What `computeStateRoot: true` adds to a block as a function of the storage
@@ -67,9 +71,10 @@ const rootUpdateRows: Record<string, unknown>[] = [];
 const revmWasmPath = require.resolve('revm-wasm/revm.wasm');
 
 const TX_COUNT = 20;
-const SUM_TO = 2000;
+// SPIKE: overridable so the interpreter dominates (the defaults are timer-quantised on a fast machine).
+const SUM_TO = Number(process.env.BENCH_SUM_TO ?? 2000);
 const EXPECTED_SUM = ((SUM_TO - 1) * SUM_TO) / 2; // 1999000
-const KECCAK_ITERS = 2000;
+const KECCAK_ITERS = Number(process.env.BENCH_KECCAK_ITERS ?? 2000);
 // One simulated on-chain-game frame = this many small view reads back to back.
 const FRAME_CALLS = 100;
 const FRAME_BUDGET_MS = 16.6; // 60fps
@@ -536,6 +541,8 @@ test.beforeAll(async () => {
 	// The backend fetches the module at runtime, so the .wasm has to sit next to
 	// the bundle in the served directory.
 	await copyFile(revmWasmPath, join(outdir, 'revm.wasm'));
+	if (process.env.EVM2_WASM)
+		await copyFile(process.env.EVM2_WASM, join(outdir, 'evm2.wasm'));
 	const srv = await startServer({root: outdir, coi: false});
 	prebuilt = {outdir, serverUrl: srv.url};
 	closeServer = srv.close;
@@ -664,7 +671,7 @@ test('bundle size per backend (raw + gzip)', async () => {
 		if (backend.startsWith('webevm-')) continue;
 		// revm's cost is the .wasm itself, reported separately below; esbuild cannot
 		// weigh a module that is fetched at runtime.
-		if (backend === 'revm') continue;
+		if (backend === 'revm' || backend === 'evm2') continue;
 		const entry =
 			backend === 'tevm'
 				? `import {makeTevmBackend} from '${resolve(here, './helpers/backend-tevm.ts')}'; console.log(makeTevmBackend);`

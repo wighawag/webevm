@@ -18,13 +18,22 @@
  * static server that does not label the file `application/wasm`. Streaming would
  * save a few milliseconds once per page, and no measured row includes it.
  */
-let modulePromise: Promise<WebAssembly.Module> | undefined;
+const modulePromises = new Map<string, Promise<WebAssembly.Module>>();
 
-export function compiledRevmModule(): Promise<WebAssembly.Module> {
+/**
+ * `file` defaults to the shipped revm artifact. The SPIKE rows (evm2 behind the
+ * same ABI, see docs/spikes/evm2-and-kingfisher-as-wasm-engines/) pass
+ * 'evm2.wasm', which the spec serves only when `EVM2_WASM` is set.
+ */
+export function compiledRevmModule(
+	file = 'revm.wasm',
+): Promise<WebAssembly.Module> {
+	let modulePromise = modulePromises.get(file);
 	if (!modulePromise) {
-		modulePromise = fetch(new URL('revm.wasm', location.href))
+		modulePromise = fetch(new URL(file, location.href))
 			.then((res) => res.arrayBuffer())
 			.then((bytes) => WebAssembly.compile(bytes));
+		modulePromises.set(file, modulePromise);
 	}
 	return modulePromise;
 }

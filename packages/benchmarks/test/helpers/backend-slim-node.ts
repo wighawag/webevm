@@ -89,7 +89,7 @@ type SendMode = 'recover' | 'trusted' | 'fabricated';
  * own dispatch, state adapter and RPC layer, which is what a consumer actually
  * ships and therefore what the README should cite.
  */
-type EngineChoice = 'default' | 'revm';
+type EngineChoice = 'default' | 'revm' | 'evm2';
 
 /**
  * A dummy signature for the 'fabricated' path.
@@ -159,18 +159,24 @@ function makeBackend(
 	 */
 	async function makeEngine(): Promise<Engine | undefined> {
 		if (engineChoice === 'default') return undefined;
-		return createRevmEngine({wasm: await compiledRevmModule()});
+		return createRevmEngine({
+			wasm: await compiledRevmModule(
+				engineChoice === 'evm2' ? 'evm2.wasm' : 'revm.wasm',
+			),
+		});
 	}
 
 	const baseName =
 		engineChoice === 'revm'
 			? 'webevm + revm engine (signed eth_sendRawTransactionSync, auto-mine)'
-			: {
-					recover: 'webevm (signed eth_sendRawTransactionSync, auto-mine)',
-					trusted: "webevm senderMode:'trusted' (signed, no ecrecover)",
-					fabricated:
-						"webevm senderMode:'trusted' (fabricated sig — no secp256k1 at all)",
-				}[mode];
+			: engineChoice === 'evm2'
+				? 'webevm + evm2 engine, SPIKE (signed eth_sendRawTransactionSync, auto-mine)'
+				: {
+						recover: 'webevm (signed eth_sendRawTransactionSync, auto-mine)',
+						trusted: "webevm senderMode:'trusted' (signed, no ecrecover)",
+						fabricated:
+							"webevm senderMode:'trusted' (fabricated sig — no secp256k1 at all)",
+					}[mode];
 
 	return {
 		name: computeStateRoot ? `${baseName} + computeStateRoot` : baseName,
@@ -268,6 +274,9 @@ export const makeSlimNodeRevmEngineBackend = () =>
  * How the root update SCALES with keys changed per block is not this scenario's
  * question (it changes one slot per block); see ./root-update.ts.
  */
+/** SPIKE: the revm-engine row with evm2 behind the same wasm ABI. */
+export const makeSlimNodeEvm2EngineBackend = () =>
+	makeBackend('recover', 'evm2');
 export const makeSlimNodeComputeStateRootBackend = () =>
 	makeBackend('recover', 'default', true);
 export const makeSlimNodeRevmEngineComputeStateRootBackend = () =>
