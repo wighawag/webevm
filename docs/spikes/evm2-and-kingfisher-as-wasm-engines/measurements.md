@@ -2,7 +2,7 @@
 
 Two new EVMs were announced in December 2026: **evm2** (alloy-rs/evm2, v1.0.0 released 2026-12-03, "rebuilt revm, up to 2x faster") and **Kingfisher** (the EVM inside refcell/needlefish, a zero-dependency Base client in Zig, which claims 2.1x to 9.6x over evm2 and revm natively). This folder records whether either one can be used the way revm is today: compiled to `wasm32-unknown-unknown` and installed through `createRevmEngine({wasm})` (ADR 0003, ADR 0006, ADR 0010).
 
-Short answer: **evm2 can, today, and it passes our gas gate with no engine-side changes in webevm. It is not faster where this package's headline number comes from (the 100-read frame), and it is about 1.4x faster on ADD-heavy compute.** Kingfisher is the fastest interpreter of the three in wasm, but it only builds for wasm64, which Safari and iOS cannot run, so it is not usable here without a port.
+Short answer: **evm2 can, today: it passes our gas gate and 29 of webevm's 30 revm-engine tests (the 30th checks revm's error wording) with no changes to webevm's `src/`. It is not faster where this package's headline number comes from (the 100-read frame), and it is about 1.4x faster on ADD-heavy compute.** Kingfisher is the fastest interpreter of the three in wasm, but it only builds for wasm64, which Safari and iOS cannot run, so it is not usable here without a port.
 
 Earlier context: evm2 was first looked at on 2026-08-31 (embedded-eth-node session, "spike support for alloy-rs/evm2"), before its first release. That look concluded the seam fitted; this one actually builds and measures it.
 
@@ -53,6 +53,12 @@ Mapping notes, each one a place a production port would need care:
 
 `packages/revm-wasm/test/evm2-differential.test.ts` on the branch runs the package's recorded corpus (`correctness`, `precompiles`, `bls`, `bench`, `logs`, `fees`, `commit`, `accesslist`, `typed`: 63 calls including reverts, halts and validation errors) through the shipped revm artifact and the evm2 artifact, and compares everything a consumer can observe: status, gas used, refund, return data, every log, the bloom, effective gas price, blob gas, touched accounts with their info, code and changed slots, and each group's final committed store. **No difference on any of the 63 calls.** Only the validation-error TEXT differs (evm2's error names are its own), and the test compares that only as "is a validation error".
 
+### webevm's own revm-engine suite, run on evm2
+
+All 26 `packages/webevm/test/revm*.spec.ts` files plus `worker.spec.ts` (30 tests: the differential conformance battery with receipts and post-state, the state tests, fees, access lists, invalid transactions, cheats, history, persistence, concurrency, the Worker recipe) were run with the evm2 artifact substituted for `revm-wasm`'s `wasm/revm.wasm`, in a separate worktree (`~/dev/worktrees/webevm/spike/evm2-engine`; the file was replaced with `rm` then `cp`, so pnpm's store copy is untouched). **29 of 30 pass on both Chromium and WebKit.**
+
+The one failure is a test of the error TEXT, not of behaviour: `revm-engine.spec.ts:186` expects an unaffordable `eth_call` to be refused with revm's `LackOfFundForMaxFee`, and evm2 words the same refusal `InsufficientFunds { fee: 1000000000000000001, balance: 1000000000000000000 }`. The node classifies the refusal by the outcome's status, not its text (`src/revm.ts`), so the behaviour is identical and only the quoted words differ. A production port would either translate evm2's `HandlerError` names into revm's `InvalidTransaction` names in the ABI layer, so that `webevm/revm`'s promise of quoting revm's words still holds, or loosen that promise to "the engine's words".
+
 ### The real benchmark (`packages/benchmarks`)
 
 Two opt-in rows were added, active only when `EVM2_WASM` is set, so the default suite is unchanged: `webevm-evm2-engine` (the `webevm-revm-engine` row with the evm2 artifact) and `evm2` (the raw `revm` row with the evm2 artifact).
@@ -88,7 +94,7 @@ Caveat on fairness: the shipped revm artifact is built with rustc 1.91.1 and the
 
 - **evm2 is a credible drop-in.** Same ABI, same gas on everything tried, 15% larger. It speeds up compute-heavy reads and transactions, but not the frame metric or keccak-heavy code, and it is slower on WebKit keccak. Speed alone does not justify switching.
 - **The stronger reason to switch is where development happens.** evm2 comes from the same people as revm (alloy-rs, Paradigm: "we've rebuilt revm", "all our infrastructure uses EVM2"). If their own clients run on evm2, new forks and EIPs are likely to land there first and get the most production exercise there, while revm risks becoming the maintenance branch. That is a forecast, not something this spike measured. It is worth checking over the next fork (Amsterdam, which `webevm/revm` refuses today): which of the two implements it first, and which one alloy-rs ships fixes to.
-- **Before shipping it, the remaining work is:** the call recorder (an evm2 `Inspector`), a deliberate answer for the outcome's loaded-but-untouched accounts, the toolchain (it cannot share revm-wasm's 1.91.1 pin), upstream wasm CI (#1211), and the conformance battery in `packages/webevm` run with the evm2 engine installed (not yet run; the revm-wasm corpus and the benchmark gate are).
+- **Before shipping it, the remaining work is:** the call recorder (an evm2 `Inspector`, needed for `webevm-devnode`'s `console.log`), the validation-error vocabulary (see above), a deliberate answer for the outcome's loaded-but-untouched accounts, the toolchain (it cannot share revm-wasm's 1.91.1 pin), and upstream wasm CI (#1211). Correctness is otherwise in good shape: the revm-wasm corpus, the benchmark gas gate and 29 of 30 of webevm's revm-engine tests agree with revm.
 - **Kingfisher is the one to watch** if needlefish#4 lands: the interpreter alone was fastest in every probe. Today it needs wasm64, which rules out Safari and iOS.
 
 ## Where the code is
