@@ -551,6 +551,7 @@ const cut: CodeUnderTest = {
 					results.persistenceLog = await runPersistenceLogChecks({
 						makeEngine,
 						db: 'persistence-log-revm',
+						methods: ctx.params.methods as string[],
 					});
 					results.persistenceLogEngines =
 						await runPersistenceLogEngineChecks(makeEngine);

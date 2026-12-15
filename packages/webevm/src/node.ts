@@ -472,15 +472,72 @@ function isLogAdapter(
 }
 
 /**
- * The witness of a block's EXECUTION in its log record: keccak256 of its
- * receipts as the node serialises them, in order. The block hash does not
- * witness execution here (a header built before its transactions run carries
- * no receipts root and, without `computeStateRoot`, no state root), so a replay
- * that charged different gas, or emitted different logs, would keep the hash.
+ * The witness of a block's EXECUTION in its log record (ADR 0019). The block
+ * hash does not witness execution here (a header built before its transactions
+ * run carries no receipts root and, without `computeStateRoot`, no state root),
+ * so a replay that charged different gas, or emitted different logs, would keep
+ * the hash. It is keccak256 over an EXPLICIT, ORDERED tuple per receipt, each
+ * value normalised (quantities as decimal, hex lowercased), never over the
+ * receipt object as the node happens to serialise it: a release that adds a
+ * receipt field or reorders its keys must still replay a log whose execution is
+ * identical, and a format-1 record is on disk for good. Changing what this
+ * covers is a new record format.
  */
-function outcomeDigest(receiptsOfBlock: readonly unknown[]): string {
+export function receiptsDigest(
+	receiptsOfBlock: readonly SerializedReceipt[],
+): string {
+	const q = (v: string | number | bigint | null | undefined) =>
+		v === null || v === undefined ? null : BigInt(v).toString();
+	const h = (v: string | null | undefined) =>
+		v === null || v === undefined ? null : v.toLowerCase();
+	const tuple = receiptsOfBlock.map((r) => [
+		h(r.transactionHash),
+		q(r.status),
+		q(r.type),
+		h(r.from),
+		h(r.to),
+		h(r.contractAddress),
+		q(r.gasUsed),
+		q(r.cumulativeGasUsed),
+		q(r.effectiveGasPrice),
+		h(r.logsBloom),
+		r.logs.map((l) => [h(l.address), l.topics.map(h), h(l.data)]),
+	]);
+	return hex(keccak_256(new TextEncoder().encode(JSON.stringify(tuple))));
+}
+
+/**
+ * The digest of a log record (ADR 0019), over an explicit, ordered tuple of its
+ * fields, `prev` included, so each record commits to every record before it.
+ */
+function recordDigest(r: PersistedLogRecord): string {
+	const body =
+		r.kind === 'block'
+			? [
+					r.number,
+					r.timestamp,
+					r.parentHash,
+					r.hash,
+					r.coinbase,
+					r.mixHash,
+					r.gasLimit,
+					r.baseFeePerGas,
+					r.transactions.map((t) => [
+						t.raw instanceof Uint8Array ? hex(t.raw) : String(t.raw),
+						t.sender.toLowerCase(),
+					]),
+					r.outcome,
+					r.stateRoot,
+				]
+			: [r.method, r.params];
 	return hex(
-		keccak_256(new TextEncoder().encode(JSON.stringify(receiptsOfBlock))),
+		keccak_256(
+			new TextEncoder().encode(
+				JSON.stringify([r.format, r.seq, r.prev, r.kind, body], (_k, v) =>
+					typeof v === 'bigint' ? `${v}n` : v,
+				),
+			),
+		),
 	);
 }
 
@@ -979,6 +1036,12 @@ export async function createNodeWithInternals(
 	const journal: PersistedLogRecord[] = [];
 	/** The `seq` of the last record produced (appended, or in {@link journal}). */
 	let logSeq = 0;
+	/** The digest of that record ({@link recordDigest}): the next one's `prev`. */
+	let logTip = ZERO_HASH;
+	function pushRecord(r: PersistedLogRecord): void {
+		journal.push(r);
+		logTip = recordDigest(r);
+	}
 	/** Records appended since the last compaction. */
 	let recordsSinceCompaction = 0;
 	/**
@@ -990,14 +1053,12 @@ export async function createNodeWithInternals(
 	 */
 	let compactionNeeded = false;
 	/**
-	 * No state cheat since the head was mined. A base dump taken by the POLICY
-	 * waits for this: a dump folds writes made since the head into the head's
-	 * history record (`dumpHistory`), so a base dump taken between a cheat and the
-	 * next block would make a reload answer reads below the head differently from
-	 * the node that never reloaded. A base dump that REPLACES the chain cannot wait
-	 * and folds them, as a whole-dump save always did.
+	 * A compaction failed during a job that changed nothing (a read). Reads do
+	 * not retry it until a job that changes state has, so a store that cannot be
+	 * written (a full disk) fails the requests that need it durable, and not
+	 * every read (ADR 0019).
 	 */
-	let headIsBoundary = true;
+	let compactionFailedOnRead = false;
 	/** The background base dump write in flight, if any. */
 	let compactionWrite: Promise<void> | undefined;
 
@@ -1671,9 +1732,10 @@ export async function createNodeWithInternals(
 		// and the witnesses a replay is held to.
 		if (logAdapter !== undefined) {
 			const stored = blockStore.get(blockNumber)!;
-			journal.push({
+			pushRecord({
 				format: PERSISTED_LOG_FORMAT,
 				seq: ++logSeq,
+				prev: logTip,
 				kind: 'block',
 				number: blockNumber,
 				timestamp: numHex(block.header.timestamp),
@@ -1687,11 +1749,10 @@ export async function createNodeWithInternals(
 					raw: t.raw,
 					sender: t.sender.toString(),
 				})),
-				outcome: outcomeDigest(txHashes.map((h) => receipts.get(h))),
+				outcome: receiptsDigest(txHashes.map((h) => receipts.get(h)!)),
 				stateRoot: stored.header.stateRoot,
 				engine: engine.id,
 			});
-			headIsBoundary = true;
 		}
 		// console.log entries: the block is stored, so they may name it; in
 		// transaction order, and BEFORE the newHeads emit, so a subscriber reacting
@@ -4449,12 +4510,12 @@ export async function createNodeWithInternals(
 				throw refuseReplay(
 					`the store holds ${records.length} log record(s) and no base dump to replay them onto`,
 				);
-			await adapter.compactLog(await dumpState(), 0);
+			await writeBaseAtConstruction(adapter);
 			return;
 		}
 		if (saved.base.chainId !== chainId) {
 			logSeq = lastSeq;
-			await adapter.compactLog(await dumpState(), logSeq);
+			await writeBaseAtConstruction(adapter);
 			return;
 		}
 		// The base dump IS the state: what this node built at genesis from its own
@@ -4462,12 +4523,25 @@ export async function createNodeWithInternals(
 		// survive into it (a load alone writes over and removes nothing).
 		sm.clearState();
 		await loadState(saved.base);
+		// The history the base dump folded, put back apart (see `dumpForLog`).
+		if (stateHistoryBlocks !== undefined && saved.base.unfolded !== undefined) {
+			const {head, open} = saved.base.unfolded;
+			const last = sealed[sealed.length - 1];
+			if (
+				head !== undefined &&
+				last !== undefined &&
+				last.number === head.number
+			)
+				last.changes = deserializeChangeSet(head);
+			sm.replaceChangeSet(deserializeChangeSet(open));
+		}
 		if (saved.covers === undefined) {
 			logSeq = lastSeq;
-			await adapter.compactLog(await dumpState(), logSeq);
+			await writeBaseAtConstruction(adapter);
 			return;
 		}
 		logSeq = saved.covers;
+		logTip = saved.base.logTip ?? ZERO_HASH;
 		for (const r of records) {
 			if (r.seq <= saved.covers) continue;
 			if (r.format !== PERSISTED_LOG_FORMAT)
@@ -4477,6 +4551,10 @@ export async function createNodeWithInternals(
 			if (r.seq !== logSeq + 1)
 				throw refuseReplay(
 					`the log jumps from record ${logSeq} to record ${r.seq}, so a record is missing`,
+				);
+			if (r.prev !== logTip)
+				throw refuseReplay(
+					`record ${r.seq} does not follow the record before it (two nodes wrote this store at once, or the log is damaged)`,
 				);
 			if (r.kind === 'block') await replayBlock(r);
 			else if (r.kind === 'cheat') {
@@ -4491,13 +4569,35 @@ export async function createNodeWithInternals(
 						`record ${r.seq}, the cheat '${r.method}', fails on replay (${(e as Error)?.message ?? e})`,
 					);
 				}
-				headIsBoundary = false;
 			} else
 				throw refuseReplay(
 					`record ${(r as PersistedLogRecord).seq} is of unknown kind ${JSON.stringify((r as {kind?: unknown}).kind)}`,
 				);
 			logSeq = r.seq;
+			logTip = recordDigest(r);
 			recordsSinceCompaction++;
+		}
+	}
+
+	/**
+	 * A BASE DUMP THE STORE NEEDS BEFORE ANY RECORD (a fresh store, another
+	 * chain's, an untagged one), written at construction. A write that fails does
+	 * not stop the node from starting: it reports it and leaves the base dump owed
+	 * ({@link compactionNeeded}), so the next job that changes state writes it
+	 * before appending anything. No record is ever appended over a base dump that
+	 * does not cover what came before it (an untagged one would drop it on load).
+	 */
+	async function writeBaseAtConstruction(
+		adapter: LogPersistenceAdapter,
+	): Promise<void> {
+		try {
+			await adapter.compactLog(await dumpForLog(), logSeq);
+		} catch (e) {
+			compactionNeeded = true;
+			console.error(
+				'webevm: could not write the base dump of the persistence log at startup; the node runs, and the next block or cheat writes it (or fails if the store still cannot be written).',
+				e,
+			);
 		}
 	}
 
@@ -4528,17 +4628,20 @@ export async function createNodeWithInternals(
 			throw refuseReplay(
 				`${at} comes out with hash ${out.blockHash}, and the log recorded ${r.hash}`,
 			);
-		const outcome = outcomeDigest(out.txHashes.map((h) => receipts.get(h)));
+		const outcome = receiptsDigest(out.txHashes.map((h) => receipts.get(h)!));
 		if (outcome !== r.outcome)
 			throw refuseReplay(
 				`${at} comes out with different receipts (status, gas, logs or created address) than the ones it was mined with`,
 			);
+		// Roots are compared only when both sides computed one: `computeStateRoot`
+		// changes no execution, so turning it on or off between writing and
+		// reloading is not a different chain (a block written without it carries
+		// the zero placeholder).
 		const root = blockStore.get(out.blockNumber)!.header.stateRoot;
-		if (root !== r.stateRoot)
+		if (root !== ZERO_ROOT && r.stateRoot !== ZERO_ROOT && root !== r.stateRoot)
 			throw refuseReplay(
 				`${at} comes out with state root ${root}, and the log recorded ${r.stateRoot}`,
 			);
-		headIsBoundary = true;
 	}
 
 	/**
@@ -4547,15 +4650,30 @@ export async function createNodeWithInternals(
 	 * only once its blocks are durable, exactly as the whole-dump `save` made it.
 	 * When the log alone can no longer reproduce the state ({@link compactionNeeded})
 	 * a base dump is written instead, and awaited too, since it IS the durable copy
-	 * of what the job did. Then the compaction policy: past `compactEvery` records,
-	 * one is queued as a job of its own; otherwise the idle timer is re-armed.
+	 * of what the job did. Then the compaction policy: past `compactEvery` records
+	 * one is queued as a job of its own, and the idle timer is re-armed.
+	 *
+	 * `changed` says whether THIS job changed state (it produced records, or it
+	 * made a compaction necessary). A job that did not, a read, still writes a
+	 * base dump the node owes (after an append that failed), so that what it
+	 * serves is durable; but when that write fails it reports it and resolves,
+	 * and later reads do not retry until a state-changing job has. A store that
+	 * cannot be written fails the requests that need it, not every read.
 	 */
-	async function flushLog(): Promise<void> {
+	async function flushLog(changed: boolean): Promise<void> {
 		if (logAdapter === undefined) return;
 		if (compactionNeeded) {
-			await (
-				await compactNow()
-			).written;
+			if (!changed && compactionFailedOnRead) return;
+			try {
+				await (
+					await compactNow()
+				).written;
+				compactionFailedOnRead = false;
+			} catch (e) {
+				if (changed) throw e;
+				compactionFailedOnRead = true;
+				reportCompactionFailure(e);
+			}
 			return;
 		}
 		if (journal.length === 0) return;
@@ -4574,7 +4692,7 @@ export async function createNodeWithInternals(
 			void serialise(() => compactIfDue(compactEvery)).catch(
 				reportCompactionFailure,
 			);
-		else armIdleCompaction();
+		armIdleCompaction();
 	}
 
 	const compactEvery =
@@ -4609,10 +4727,13 @@ export async function createNodeWithInternals(
 	}
 
 	/**
-	 * A POLICY COMPACTION, as a job of its own: taken when `min` records wait, the
-	 * head is a boundary ({@link headIsBoundary}) and no base dump is being
-	 * written. The node is held only while the dump is built; the write goes on
-	 * in the background, and the requests behind it run meanwhile.
+	 * A POLICY COMPACTION, as a job of its own: taken when `min` records wait and
+	 * no base dump is being written (then the idle timer is re-armed, so it is
+	 * taken later rather than never). The node is held only while the dump is
+	 * built; the write goes on in the background, and the requests behind it run
+	 * meanwhile. It can be taken at ANY moment, a cheat since the head included,
+	 * because the base dump carries the history it would otherwise fold
+	 * ({@link dumpForLog}).
 	 */
 	async function compactIfDue(min: number): Promise<void> {
 		if (logAdapter === undefined) return;
@@ -4622,10 +4743,41 @@ export async function createNodeWithInternals(
 			).written;
 			return;
 		}
-		if (recordsSinceCompaction < min || !headIsBoundary) return;
-		if (compactionWrite !== undefined) return;
+		if (recordsSinceCompaction < min) return;
+		if (compactionWrite !== undefined) {
+			armIdleCompaction();
+			return;
+		}
 		const {written} = await compactNow();
 		written.catch(reportCompactionFailure);
+	}
+
+	/**
+	 * THE BASE DUMP OF A PERSISTENCE LOG: `dumpState()`, plus, on a node with
+	 * `stateHistory`, the head's undo record and the open record UNFOLDED
+	 * (`unfolded`). A dump folds the open record (cheats since the head) into the
+	 * head's record, which answers every read the same until the next block and
+	 * then attributes those cheats to the old head; a log carries on mining after
+	 * its base dump, so it needs them apart, as `evm_snapshot` keeps them
+	 * (`takeSnapshot`). The folded `history` stays in the dump as well, so any
+	 * other reader of it (`loadState`, the adapter's `load()`) is right as before.
+	 */
+	async function dumpForLog(): Promise<SerializedState> {
+		const state: SerializedState = {...(await dumpState()), logTip};
+		if (stateHistoryBlocks === undefined || changeSets === undefined)
+			return state;
+		const open = changeSets.peekChangeSet();
+		const head = sealed[sealed.length - 1];
+		if (open === undefined) return state;
+		return {
+			...state,
+			unfolded: {
+				open: serializeChangeSet(latestNumber, open),
+				...(head !== undefined && head.number === latestNumber
+					? {head: serializeChangeSet(head.number, head.changes)}
+					: {}),
+			},
+		};
 	}
 
 	/**
@@ -4642,7 +4794,7 @@ export async function createNodeWithInternals(
 		const waiting = recordsSinceCompaction;
 		// Everything the journal holds is in this dump.
 		journal.length = 0;
-		const state = await dumpState();
+		const state = await dumpForLog();
 		compactionNeeded = false;
 		recordsSinceCompaction = 0;
 		if (idleTimer !== undefined) clearTimeout(idleTimer);
@@ -4673,14 +4825,17 @@ export async function createNodeWithInternals(
 	 */
 	async function logged<T>(job: () => Promise<T>): Promise<T> {
 		if (logAdapter === undefined) return job();
+		const neededBefore = compactionNeeded;
+		const changed = () =>
+			journal.length > 0 || (compactionNeeded && !neededBefore);
 		let out: T;
 		try {
 			out = await job();
 		} catch (e) {
-			await flushLog().catch(reportCompactionFailure);
+			await flushLog(changed()).catch(reportCompactionFailure);
 			throw e;
 		}
-		await flushLog();
+		await flushLog(changed());
 		return out;
 	}
 
@@ -4716,7 +4871,7 @@ export async function createNodeWithInternals(
 			void serialise(() => {
 				minePending = false;
 				return logged(mineBlock);
-			});
+			}).catch(reportCompactionFailure);
 		}, miningConfig.intervalMs);
 	}
 
@@ -4784,14 +4939,14 @@ export async function createNodeWithInternals(
 			throw e;
 		}
 		if (cheat) {
-			journal.push({
+			pushRecord({
 				format: PERSISTED_LOG_FORMAT,
 				seq: ++logSeq,
+				prev: logTip,
 				kind: 'cheat',
 				method: args.method,
 				params,
 			});
-			headIsBoundary = false;
 		}
 		if (
 			(args.method === 'evm_revert' || args.method === 'anvil_revert') &&
@@ -4810,7 +4965,6 @@ export async function createNodeWithInternals(
 			} finally {
 				// Even a load that failed part way may have written state.
 				compactionNeeded = true;
-				headIsBoundary = true;
 			}
 		});
 	}
@@ -4906,6 +5060,20 @@ export async function createNodeWithInternals(
 			disposed = true;
 			if (idleTimer !== undefined) clearTimeout(idleTimer);
 			idleTimer = undefined;
+			// PERSISTENCE FINISHES BEFORE `dispose` RESOLVES: the jobs already queued
+			// (a compaction the policy queued included) and a base dump still being
+			// written. Otherwise a caller that disposes and then clears the store, or
+			// opens a new node on it, could have the old node's base dump land after
+			// that and bring the old chain back. Queued work was always going to run
+			// (see above); this only waits for it. A disposed node queues no new
+			// compaction.
+			if (logAdapter !== undefined) {
+				for (let t = tail; ; t = tail) {
+					await t;
+					if (t === tail) break;
+				}
+				await compactionWrite?.catch(swallow);
+			}
 			headSubs.clear();
 			consoleSubs.clear();
 			// A disposed node stops answering on every port it was serving, so a

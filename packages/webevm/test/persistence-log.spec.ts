@@ -7,8 +7,10 @@
  */
 import {test} from '@playwright/test';
 import {fileURLToPath} from 'node:url';
+import {mkdirSync, writeFileSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
+import {nodeMethods} from './persistence-log-expected.js';
 import {assertPersistenceLog} from './persistence-log-expected.js';
 import {expect} from '@playwright/test';
 
@@ -24,12 +26,21 @@ test('the persistence log: reloads, crashes, refusals, compatibility, concurrenc
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
 	});
-	const r = await h.run({phase: 'once', params: {mode: 'persistence-log'}});
+	const r = await h.run({
+		phase: 'once',
+		params: {mode: 'persistence-log', methods: nodeMethods()},
+	});
 	console.log('\n[persistence-log] errors:', r.errors);
 	const c = r.results.persistenceLog as Record<string, any>;
 	console.log(
 		'[persistence-log]',
 		JSON.stringify(c ?? null, null, 2).slice(0, 6000),
+	);
+	// The whole report, for reading a failure (the console line is cut).
+	mkdirSync('test-results', {recursive: true});
+	writeFileSync(
+		`test-results/${'persistence-log'}.json`,
+		JSON.stringify(r.results, null, 2),
 	);
 	expect(r.errors).toEqual([]);
 	assertPersistenceLog(c, '@ethereumjs/evm');

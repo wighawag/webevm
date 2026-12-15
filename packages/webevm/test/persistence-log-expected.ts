@@ -5,6 +5,24 @@
  * fresh node loaded from its storage, so every one must be `undefined`.
  */
 import {expect} from '@playwright/test';
+import {readFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+
+/**
+ * EVERY METHOD THE NODE ANSWERS: each `case '...'` label of `src/node.ts`. The
+ * battery calls each once and reloads (`more.everyMethod`), so a method added
+ * to the node is reported UNTESTED until the battery knows how to call it, and
+ * a method that changes the chain without a record shows as a reload diff.
+ */
+export function nodeMethods(): string[] {
+	const src = readFileSync(
+		fileURLToPath(new URL('../src/node.ts', import.meta.url)),
+		'utf8',
+	);
+	return [
+		...new Set([...src.matchAll(/case '([a-zA-Z0-9_]+)'/g)].map((m) => m[1])),
+	].sort();
+}
 
 const REFUSAL = /refusing to load the saved chain/;
 
@@ -49,7 +67,12 @@ export function assertPersistenceLog(c: Record<string, any>, engine: string) {
 
 	// A read does not change what a later block does (so a replay, which runs
 	// no reads, matches).
-	expect(c.readLeak).toEqual({emptyAccountKept: true, diff: undefined});
+	for (const method of ['eth_call', 'eth_estimateGas', 'eth_fillTransaction'])
+		expect({method, ...c.readLeak[method]}).toEqual({
+			method,
+			emptyAccountKept: true,
+			diff: undefined,
+		});
 
 	// ---- crashes: the chain as of the last request that resolved ----
 	const k = c.crashes;
@@ -63,7 +86,12 @@ export function assertPersistenceLog(c: Record<string, any>, engine: string) {
 	expect(k.suffix.nextParentIsHead).toBe(true);
 	// The policy's base dump was due, and the tab died before it was written.
 	expect(k.beforeCompaction.recordsBefore).toBe(6);
-	expect(k.beforeCompaction.compactCalls).toBe(1);
+	// The genesis compaction, then the one the policy queued, tried after the
+	// tab died (so it was due, and lost).
+	expect(k.beforeCompaction.compactCalls).toEqual([
+		'compact 0',
+		expect.stringMatching(/^compact \d+ \(dead\)$/),
+	]);
 	expect(k.beforeCompaction.diff).toBeUndefined();
 	expect(k.midCompaction).toEqual({dead: true, diff: undefined});
 	expect(k.beforeTruncate.dead).toBe(true);
@@ -102,6 +130,9 @@ export function assertPersistenceLog(c: Record<string, any>, engine: string) {
 		});
 	}
 	expect(r.timestamp.message).toMatch(/comes out with hash/);
+	expect(r.sender.message).toMatch(/cannot be replayed: nonce too high/);
+	expect(r.rawBytes.message).toMatch(/different receipts/);
+	expect(r.unknownCheat.message).toMatch(/not a state cheat this webevm logs/);
 	expect(r.parentHash.message).toMatch(/names parent/);
 	expect(r.outcome.message).toMatch(/different receipts/);
 	expect(r.droppedTransaction.message).toMatch(/different receipts/);
@@ -114,8 +145,12 @@ export function assertPersistenceLog(c: Record<string, any>, engine: string) {
 
 	// ---- what existed before the log ----
 	const l = c.legacy;
+	// A dump webevm 0.10.0 wrote loads through the log as the whole-dump path
+	// loads it, round-trips byte for byte, carries on and reloads.
 	expect(l.currentRelease).toEqual({
+		fixtureBlocks: 6,
 		loadedDiff: undefined,
+		roundTrip: undefined,
 		continuedDiff: undefined,
 		retagged: true,
 	});
@@ -155,15 +190,134 @@ export function assertPersistenceLog(c: Record<string, any>, engine: string) {
 	expect(p.byCount.compactions).toBe(1 + 3); // genesis, then every 3 of 10
 	expect(p.byCount.recordsLeft).toBe(1);
 	expect(p.byCount.diff).toBeUndefined();
-	expect(p.deferredOverCheats.afterCheats).toBe(0);
-	expect(p.deferredOverCheats.afterBlock).toBe(1);
-	expect(p.deferredOverCheats.diff).toBeUndefined();
+	// A compaction does not wait for a block boundary (cheats since the head
+	// are carried unfolded), and the reload is exact right after the cheats and
+	// after the next block.
+	expect(p.overCheats.afterCheats).toBeGreaterThanOrEqual(1);
+	expect(p.overCheats.diffAfterCheats).toBeUndefined();
+	expect(p.overCheats.diff).toBeUndefined();
+
+	assertMore(c.more);
 	expect(p.whenIdle).toEqual({
 		belowMin: 0,
 		atMin: 1,
 		afterDispose: 0,
 		diff: undefined,
 	});
+}
+
+/** helpers/persistence-log-more.ts. */
+function assertMore(m: Record<string, any>) {
+	// Every method the node answers: called once, then reloaded exactly. A state
+	// cheat leaves a record under its own name.
+	const methods = nodeMethods();
+	expect(Object.keys(m.everyMethod).sort()).toEqual(methods);
+	for (const [method, r] of Object.entries<any>(m.everyMethod)) {
+		expect({method, outcome: r.outcome}).not.toEqual({
+			method,
+			outcome: 'UNTESTED',
+		});
+		expect({method, diff: r.diff}).toEqual({method, diff: undefined});
+		if (r.cheatRecord !== undefined)
+			expect({method, cheatRecord: r.cheatRecord}).toEqual({
+				method,
+				cheatRecord: true,
+			});
+	}
+	expect(
+		Object.values(m.everyMethod).filter((r: any) => r.cheatRecord).length,
+	).toBe(13);
+
+	// The default consumer configuration, reloaded after every step.
+	expect(m.bareOptions).toEqual({steps: 18, diffs: []});
+
+	// Each failure that leaves a change no record describes compacts instead.
+	const f = m.failurePaths;
+	expect(f.batch.error).toMatch(/nonce too low/);
+	expect(f.setAccountHalf.error).toMatch(/hex/);
+	expect(f.setAccountHalf.balance).toBe('0x55');
+	expect(f.loadStatePart.error).toMatch(/hex/);
+	for (const name of ['batch', 'setAccountHalf', 'loadStatePart']) {
+		expect({name, calls: f[name].calls}).toEqual({
+			name,
+			calls: [expect.stringMatching(/^compact \d+$/)],
+		});
+		expect({name, diff: f[name].diff}).toEqual({name, diff: undefined});
+	}
+
+	// A store that cannot be written fails what needs it durable, not reads,
+	// not startup, and never appends over a base dump that does not cover what
+	// came before.
+	const s = m.storageFailure;
+	expect(s.reads.txError).toMatch(/QuotaExceededError/);
+	expect(s.reads.head).toBe('0x2');
+	expect(s.reads.firstRead).toEqual([
+		expect.stringMatching(/^compact \d+$/),
+		'compact failed',
+	]);
+	expect(s.reads.secondRead).toEqual([]);
+	expect(s.reads.nextTx).toEqual([expect.stringMatching(/^compact \d+$/)]);
+	expect(s.reads.diff).toBeUndefined();
+	expect(s.startup.startCalls).toEqual(['load', 'compact 0', 'compact failed']);
+	expect(s.startup.calls).toEqual([
+		'load',
+		'compact 0',
+		'compact failed',
+		'compact 1',
+	]);
+	expect(s.startup.diff).toBeUndefined();
+	expect(s.untagged.calls).toEqual([
+		'load',
+		'compact 0',
+		'compact failed',
+		'compact 1',
+	]);
+	expect(s.untagged.diff).toBeUndefined();
+
+	// The receipts digest covers execution, not how a receipt is serialised.
+	expect(m.digest).toEqual({
+		sameUnderReshaping: true,
+		gasChanges: true,
+		statusChanges: true,
+		logChanges: true,
+	});
+	// `computeStateRoot` toggled between writing and reloading: loads, same chain.
+	expect(m.rootToggle).toEqual({
+		'false->true': {error: undefined, diff: undefined},
+		'true->false': {error: undefined, diff: undefined},
+	});
+	// `dispose` resolves only once the compaction being written has landed.
+	expect(m.dispose).toEqual({
+		disposedWhileWriting: false,
+		disposedAfter: true,
+		head: '0x0',
+		reloadedHead: '0x0',
+	});
+	// Compaction cannot stall: cheats between blocks and compactions, and a
+	// session that ends on a cheat.
+	expect(m.noStall.pipelined.compactions).toBeGreaterThanOrEqual(2);
+	expect(m.noStall.pipelined.recordsLeft).toBeLessThan(4);
+	expect(m.noStall.pipelined.diff).toBeUndefined();
+	expect(m.noStall.endsOnCheat).toEqual({
+		compactions: 1,
+		recordsLeft: 0,
+		diff: undefined,
+	});
+	// Two writers on one store: one writer's chain exactly, or refused.
+	expect(m.twoWriters['same length, b last']).toEqual({
+		loaded: true,
+		diffFromB: undefined,
+	});
+	expect(m.twoWriters['a longer'].loaded).toBe(false);
+	expect(m.twoWriters['a longer'].message).toMatch(
+		/does not follow the record before it/,
+	);
+	// The recovery recipe: a refused chain comes back as its base dump.
+	expect(m.recovery.refused).toMatch(/refusing to load the saved chain/);
+	expect(m.recovery.recordsDropped).toBeGreaterThan(0);
+	expect(m.recovery.head).toBe(m.recovery.baseHead);
+	// The old whole-dump IndexedDB adapter still reloads exactly.
+	expect(m.wholeDumpAdapter).toEqual({diff: undefined});
 }
 
 /** The cross-engine half, run on the revm cut only. */

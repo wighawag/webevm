@@ -456,6 +456,7 @@ const cut: CodeUnderTest = {
 			try {
 				results.persistenceLog = await runPersistenceLogChecks({
 					db: 'persistence-log-default',
+					methods: ctx.params.methods as string[],
 				});
 			} catch (e) {
 				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));

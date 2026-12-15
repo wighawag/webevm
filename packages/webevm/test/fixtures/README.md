@@ -1,8 +1,8 @@
 # Test fixtures
 
-Three unrelated things live here. The `GeneralStateTests/` tree is vendored from
+Four unrelated things live here. The `GeneralStateTests/` tree is vendored from
 `ethereum/tests`; the `console-log/` tree is vendored from Hardhat and forge-std;
-`dumpstate-flat-layout.json` is one of ours.
+`dumpstate-flat-layout.json` and `dump-0.10.0.json` are ours.
 
 ## `dumpstate-flat-layout.json` — a `dumpState()` captured from the PRE-OVERLAY build
 
@@ -91,3 +91,7 @@ The three libraries whose calls `webevm/console-log` decodes, copied verbatim wi
 At this pin forge-std's `console2.sol` is a one-line re-export of `console.sol` (`import {console as console2} from "./console.sol";`), so it adds no signature of its own; the spec asserts that, so a re-pin where it diverges again is noticed. forge-std's `console.sol` has one `log` overload Hardhat's lacks, `log(string,int256)`, and twelve `table(...)` functions taking arrays.
 
 To re-pull, fetch the same paths at the new tags (`https://raw.githubusercontent.com/<repo>/<tag>/<path>`), update this table, and run the spec: a signature the generated table does not produce, or one it produces that the files do not declare, fails it.
+
+## `dump-0.10.0.json`: a `dumpState()` written by webevm 0.10.0
+
+Captured 2026-12-15 by running webevm 0.10.0's own source (a `git archive` of `01b9205`, package version `0.10.0`) under `tsx`: a node with `stateHistory: {blocks: 16}`, a pinned genesis and block timestamp and a coinbase, a Counter deployed and incremented twice, an `evm_setBalance`, a value transfer and an empty block. It is the chain an app upgrading from 0.10.0 has in IndexedDB, and the persistence log battery (`../helpers/persistence-log.ts`, `legacy.currentRelease`) writes it into IndexedDB with 0.10.0's exact calls, then loads it through the log adapter, carries on and reloads. **Do not regenerate it** from current code: its value is that the release before the log wrote it.

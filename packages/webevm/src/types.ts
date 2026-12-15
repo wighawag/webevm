@@ -88,9 +88,11 @@ export interface PersistenceAdapter {
  *   - each `appendLog` durable before it resolves; a crash may lose the call in
  *     flight, or a SUFFIX of its records, never a record in the middle;
  *   - `compactLog` replaces the base dump and may then drop the records at or
- *     below `covers`, in either order and not necessarily atomically: a record
- *     the base dump covers is skipped on load, and it must NEVER drop a record
- *     above `covers`;
+ *     below `covers`, atomically or in that ORDER: the new base dump must be
+ *     durable before any record is dropped (records dropped first and a crash
+ *     before the base dump lands leave a gap, which a reload refuses). Keeping
+ *     covered records is harmless (a record the base dump covers is skipped on
+ *     load), and it must NEVER drop a record above `covers`;
  *   - `loadLog` returns the base dump, its `covers` tag, and every record it
  *     holds in ascending `seq`.
  *
@@ -158,6 +160,8 @@ export type PersistedLogRecord = PersistedBlockRecord | PersistedCheatRecord;
 export interface PersistedBlockRecord {
 	format: 1;
 	seq: number;
+	/** See {@link PersistedCheatRecord.prev}. */
+	prev: string;
 	kind: 'block';
 	number: number;
 	/** Hex quantity, seconds. */
@@ -186,6 +190,15 @@ export interface PersistedBlockRecord {
 export interface PersistedCheatRecord {
 	format: 1;
 	seq: number;
+	/**
+	 * The digest of the record before this one (or the base dump's `logTip` for
+	 * the first record after it): the log is a CHAIN of records, so a record
+	 * that does not follow the one replayed before it is refused. A block hash
+	 * alone cannot do this, since a header commits to no transactions: two
+	 * nodes writing one store could leave one's block 1 and the other's block 2,
+	 * whose parent hash matches, and the replay would build a chain neither had.
+	 */
+	prev: string;
 	kind: 'cheat';
 	method: string;
 	params: unknown[];
@@ -1072,6 +1085,20 @@ export interface SerializedState {
 	 * state than the one asked for.
 	 */
 	history?: SerializedHistoryBlock[];
+	/**
+	 * Written only into a persistence log's BASE DUMP (ADR 0019), by a node with
+	 * `stateHistory` that had writes since its head (cheats): the head's undo
+	 * record and the open record UNFOLDED, which `history` carries folded. A log
+	 * keeps mining after its base dump, so its reload needs them apart. Any other
+	 * reader (`loadState`) ignores it and reads `history` as always.
+	 */
+	unfolded?: {head?: SerializedHistoryBlock; open: SerializedHistoryBlock};
+	/**
+	 * Written only into a persistence log's BASE DUMP (ADR 0019): the digest of
+	 * the last record it covers, which the first record after it must name as
+	 * its `prev`. Ignored by every other reader.
+	 */
+	logTip?: string;
 }
 
 /**

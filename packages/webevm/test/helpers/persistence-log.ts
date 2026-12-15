@@ -50,12 +50,16 @@ import {
 	type ScenarioContext,
 } from './persistence-log-scenario.js';
 import {encodeFunctionData, type Hex} from 'viem';
+import {runMorePersistenceLogChecks} from './persistence-log-more.js';
+import release0100Dump from '../fixtures/dump-0.10.0.json';
 import {counterAbi} from './counter.js';
 
 export interface PersistenceLogParams {
 	makeEngine?: EngineFactory;
 	/** A prefix for this run's IndexedDB databases, one per engine. */
 	db: string;
+	/** Every `case` label of the node's request switch (the spec reads them from `src/node.ts`). */
+	methods: string[];
 }
 
 const HISTORY = 16;
@@ -80,11 +84,18 @@ export async function runPersistenceLogChecks(p: PersistenceLogParams) {
 		adapter: NodeOptions['persistence'],
 		extra: NodeOptions = {},
 	): Promise<string | undefined> {
-		const want =
-			'request' in a ? await fp(a as SlimNode, !!extra.computeStateRoot) : a;
+		// A node created without stateHistory serves no past block: no point reads.
+		const history =
+			'stateHistory' in extra && !extra.stateHistory ? 0 : HISTORY;
+		const at = (n: SlimNode) =>
+			fingerprint(n, {
+				historyBlocks: history,
+				computeStateRoot: !!extra.computeStateRoot,
+			});
+		const want = 'request' in a ? await at(a as SlimNode) : a;
 		const b = await node(adapter, extra);
 		try {
-			return firstDifference(want, await fp(b, !!extra.computeStateRoot));
+			return firstDifference(want, await at(b));
 		} finally {
 			await b.dispose();
 		}
@@ -307,30 +318,35 @@ export async function runPersistenceLogChecks(p: PersistenceLogParams) {
 	// A read used to leave the default EVM's touched set behind, and the next
 	// transaction deleted an empty account the read had only called (EIP-161
 	// cleanup), which a replay, running no reads, does not: the reloaded state
-	// and root differed. Both engines are held to it.
-	let readLeak: Record<string, unknown>;
+	// and root differed. Each read method, on both engines; the whole class is
+	// `read-purity.spec.ts`'s.
+	const readLeak: Record<string, unknown> = {};
 	{
 		const EMPTY = '0x00000000000000000000000000000000000e3e3e';
 		const extra: NodeOptions = {
 			computeStateRoot: true,
 			initialState: {[EMPTY]: {balance: 0n, nonce: 0n}},
 		};
-		const mem = new MemoryLog();
-		const a = await node(mem, extra);
-		await a.request({
-			method: 'eth_call',
-			params: [{from: account.address, to: EMPTY, value: '0x0'}, 'latest'],
-		});
-		await a.request({
-			method: 'eth_sendRawTransactionSync',
-			params: [await signedTransfer(0, 1n)],
-		});
-		const dump = await a.dumpState();
-		readLeak = {
-			emptyAccountKept: EMPTY in dump.accounts,
-			diff: await reloadDiff(a, mem.fork(), extra),
-		};
-		await a.dispose();
+		const req = {from: account.address, to: EMPTY, value: '0x0'};
+		for (const [method, params] of [
+			['eth_call', [req, 'latest']],
+			['eth_estimateGas', [req, 'latest']],
+			['eth_fillTransaction', [req]],
+		] as const) {
+			const mem = new MemoryLog();
+			const a = await node(mem, extra);
+			await a.request({method, params: [...params]});
+			await a.request({
+				method: 'eth_sendRawTransactionSync',
+				params: [await signedTransfer(0, 1n)],
+			});
+			const dump = await a.dumpState();
+			readLeak[method] = {
+				emptyAccountKept: EMPTY in dump.accounts,
+				diff: await reloadDiff(a, mem.fork(), extra),
+			};
+			await a.dispose();
+		}
 	}
 
 	const crashes = await runCrashChecks(node, fp, reloadDiff);
@@ -338,6 +354,12 @@ export async function runPersistenceLogChecks(p: PersistenceLogParams) {
 	const legacy = await runLegacyChecks(node, fp, reloadDiff, refusal, p.db);
 	const concurrency = await runConcurrencyChecks(node, reloadDiff);
 	const policy = await runPolicyChecks(node, reloadDiff);
+	const more = await runMorePersistenceLogChecks(
+		node,
+		reloadDiff,
+		p.methods,
+		p.db,
+	);
 
 	return {
 		engineId,
@@ -354,6 +376,7 @@ export async function runPersistenceLogChecks(p: PersistenceLogParams) {
 		legacy,
 		concurrency,
 		policy,
+		more,
 	};
 }
 
@@ -521,7 +544,7 @@ async function runCrashChecks(
 		await sleep(50);
 		return {
 			recordsBefore,
-			compactCalls: mem.calls.filter((c) => c.startsWith('compact')).length,
+			compactCalls: mem.calls.filter((c) => c.startsWith('compact')),
 			diff: await reloadDiff(a, mem.fork()),
 		};
 	})();
@@ -734,19 +757,27 @@ async function runLegacyChecks(
 ) {
 	const steps = SCENARIO.slice(0, 6);
 
-	// A record written EXACTLY as the release before the log wrote it: database
-	// version 1, store 'state', the whole dump at key 'node-state', untagged.
+	// A chain webevm 0.10.0 WROTE (../fixtures/dump-0.10.0.json, captured by
+	// running that release's source), put into IndexedDB with 0.10.0's exact
+	// calls: database version 1, store 'state', key 'node-state', untagged. It
+	// must load through the log adapter as the whole-dump path loads it, carry on
+	// as a log, and reload. Both nodes are given no genesis balances, since a log
+	// load starts from the saved state alone and the whole-dump load merges.
 	const currentRelease = await (async () => {
 		const db = `${dbPrefix}-legacy-record`;
-		const old = await node(createMemoryPersistence());
-		await runScenario({node: old, wallet: walletFor(old)}, undefined, steps);
-		const dump = await old.dumpState();
+		const fixture = release0100Dump as unknown as SerializedState;
+		const none: NodeOptions = {initialBalances: {}};
 		await deleteDb(db);
-		await putLikeTheRelease(db, dump);
-		const loadedDiff = await reloadDiff(old, createIndexedDBPersistence({db}));
-		await old.dispose();
-		// ...and the chain carries on, logged, and reloads again.
-		const b = await node(createIndexedDBPersistence({db}));
+		await putLikeTheRelease(db, fixture);
+		const reference = await node(createMemoryPersistence(fixture), none);
+		const loadedDiff = await reloadDiff(
+			reference,
+			createIndexedDBPersistence({db}),
+			none,
+		);
+		await reference.dispose();
+		const b = await node(createIndexedDBPersistence({db}), none);
+		const roundTrip = firstDifference(fixture, await b.dumpState());
 		const w = walletFor(b);
 		await w.sendTransaction({
 			account,
@@ -754,11 +785,17 @@ async function runLegacyChecks(
 			to: '0x000000000000000000000000000000000000beef',
 			value: 11n,
 		});
-		const continuedDiff = await reloadDiff(b, createIndexedDBPersistence({db}));
+		const continuedDiff = await reloadDiff(
+			b,
+			createIndexedDBPersistence({db}),
+			none,
+		);
 		await b.dispose();
 		const stored = await getRaw(db);
 		return {
+			fixtureBlocks: fixture.blocks.length,
 			loadedDiff,
+			roundTrip,
 			continuedDiff,
 			retagged: (stored as any)?.log?.covers !== undefined,
 		};
@@ -996,9 +1033,12 @@ async function runPolicyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
 		};
 	})();
 
-	// With cheats since the head, a policy base dump WAITS for the next block:
-	// one taken between would fold the cheats into the head's history record.
-	const deferredOverCheats = await (async () => {
+	// With cheats since the head, a policy compaction does NOT wait for the next
+	// block (it could wait for ever): the base dump carries the head's history
+	// record and the open record unfolded, so the reload still answers every read
+	// below the head as the node does. The reload is checked right after the
+	// cheats and again after the next block.
+	const overCheats = await (async () => {
 		const mem = new MemoryLog({compactEvery: 2});
 		const a = await node(mem);
 		await a.request({
@@ -1017,6 +1057,7 @@ async function runPolicyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
 			});
 		await sleep(20);
 		const afterCheats = compactions(mem) - start;
+		const diffAfterCheats = await reloadDiff(a, mem.fork());
 		await a.request({
 			method: 'eth_sendRawTransactionSync',
 			params: [await signedTransfer(1, 1n)],
@@ -1024,7 +1065,7 @@ async function runPolicyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
 		await sleep(20);
 		return {
 			afterCheats,
-			afterBlock: compactions(mem) - start,
+			diffAfterCheats,
 			diff: await reloadDiff(a, mem.fork()),
 		};
 	})();
@@ -1061,7 +1102,7 @@ async function runPolicyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
 		};
 	})();
 
-	return {byCount, deferredOverCheats, whenIdle};
+	return {byCount, overCheats, whenIdle};
 }
 
 // ---- raw IndexedDB, as the release before the log used it ----

@@ -98,8 +98,11 @@ export function createIndexedDBPersistence(
 	opts: IndexedDBPersistenceOptions & {log: false},
 ): PersistenceAdapter;
 export function createIndexedDBPersistence(
-	opts?: IndexedDBPersistenceOptions,
+	opts?: IndexedDBPersistenceOptions & {log?: true},
 ): IndexedDBPersistence;
+export function createIndexedDBPersistence(
+	opts?: IndexedDBPersistenceOptions,
+): PersistenceAdapter | IndexedDBPersistence;
 export function createIndexedDBPersistence(
 	opts: IndexedDBPersistenceOptions = {},
 ): PersistenceAdapter | IndexedDBPersistence {
@@ -207,7 +210,9 @@ export function createIndexedDBPersistence(
 					`webevm: the chain saved under '${key}' is a base dump plus a log of later blocks, which only a node can replay. ` +
 						`Pass this adapter to createNode({persistence}) to load it, or read the node's dumpState() once it is loaded.`,
 				);
-			return log.base;
+			// A plain dump: the fields only a log's replay reads go.
+			const {logTip: _tip, unfolded: _unfolded, ...state} = log.base;
+			return state as SerializedState;
 		},
 
 		async save(state: SerializedState): Promise<void> {

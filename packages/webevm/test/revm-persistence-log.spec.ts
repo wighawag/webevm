@@ -6,8 +6,10 @@
  */
 import {test, expect} from '@playwright/test';
 import {fileURLToPath} from 'node:url';
+import {mkdirSync, writeFileSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
+import {nodeMethods} from './persistence-log-expected.js';
 import {
 	assertPersistenceLog,
 	assertPersistenceLogEngines,
@@ -24,7 +26,10 @@ test('the persistence log (revm), and a log across engines', async ({page}) => {
 		nodePolyfills: ['buffer', 'process', 'global'],
 		esbuild: {loader: {'.wasm': 'binary'}},
 	});
-	const r = await h.run({phase: 'once', params: {mode: 'persistence-log'}});
+	const r = await h.run({
+		phase: 'once',
+		params: {mode: 'persistence-log', methods: nodeMethods()},
+	});
 	console.log('\n[revm-persistence-log] errors:', r.errors);
 	const c = r.results.persistenceLog as Record<string, any>;
 	console.log(
@@ -34,6 +39,12 @@ test('the persistence log (revm), and a log across engines', async ({page}) => {
 	console.log(
 		'[revm-persistence-log] engines:',
 		JSON.stringify(r.results.persistenceLogEngines ?? null, null, 2),
+	);
+	// The whole report, for reading a failure (the console line is cut).
+	mkdirSync('test-results', {recursive: true});
+	writeFileSync(
+		`test-results/${'revm-persistence-log'}.json`,
+		JSON.stringify(r.results, null, 2),
 	);
 	expect(r.errors).toEqual([]);
 	assertPersistenceLog(c, 'revm-wasm');

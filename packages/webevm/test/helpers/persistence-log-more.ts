@@ -1,0 +1,705 @@
+/**
+ * persistence-log-more.ts: the rest of the persistence log battery (ADR 0019),
+ * run by ./persistence-log.ts on both engines: every method the node answers
+ * called once and reloaded, the bare-options configuration, the failure paths
+ * that compact instead of appending, a store that cannot be written, the
+ * receipts digest, `computeStateRoot` toggled, `dispose`, compaction that
+ * cannot stall, and two writers on one store.
+ */
+import {
+	createNode,
+	createIndexedDBPersistence,
+	type NodeOptions,
+	type SerializedReceipt,
+	type SlimNode,
+} from '../../src/index.js';
+import {receiptsDigest} from '../../src/node.js';
+import {
+	MemoryLog,
+	SCENARIO,
+	account,
+	account2,
+	firstDifference,
+	fingerprint,
+	runScenario,
+	sleep,
+	walletFor,
+} from './persistence-log-scenario.js';
+import type {Hex} from 'viem';
+
+type NodeFactory = (
+	persistence: NodeOptions['persistence'],
+	extra?: NodeOptions,
+) => Promise<SlimNode>;
+type ReloadDiff = (
+	a: SlimNode | Record<string, unknown>,
+	adapter: NodeOptions['persistence'],
+	extra?: NodeOptions,
+) => Promise<string | undefined>;
+
+const ADDR = '0x00000000000000000000000000000000000000aa';
+const word = (n: number) => '0x' + n.toString(16).padStart(64, '0');
+
+async function signed(nonce: number, value = 1n, from = account): Promise<Hex> {
+	return from.signTransaction({
+		chainId: 31337,
+		type: 'eip1559',
+		nonce,
+		to: '0x000000000000000000000000000000000000beef',
+		value,
+		gas: 21_000n,
+		maxFeePerGas: 3_000_000_000n,
+		maxPriorityFeePerGas: 1_000_000_000n,
+	});
+}
+
+/**
+ * EVERY METHOD THE NODE ANSWERS, called once on a fresh node, then the node's
+ * storage loaded into another: if a method changed the chain without a record
+ * (or a compaction), the reload differs. `methods` is every `case` label of the
+ * request switch, read from `src/node.ts` by the spec, so a method added later
+ * is untested (and reported) until it has an entry here.
+ */
+const STATE_CHEATS = [
+	'evm_setBalance',
+	'hardhat_setBalance',
+	'anvil_setBalance',
+	'evm_setNonce',
+	'hardhat_setNonce',
+	'anvil_setNonce',
+	'evm_setCode',
+	'hardhat_setCode',
+	'anvil_setCode',
+	'evm_setStorageAt',
+	'hardhat_setStorageAt',
+	'anvil_setStorageAt',
+	'evm_setAccount',
+];
+type Params = (n: SlimNode) => Promise<unknown[]>;
+const fixed =
+	(p: unknown[]): Params =>
+	async () =>
+		p;
+const PARAMS: Record<string, Params> = {
+	// state cheats (records)
+	evm_setBalance: fixed([ADDR, '0x10']),
+	hardhat_setBalance: fixed([ADDR, '0x11']),
+	anvil_setBalance: fixed([ADDR, '0x12']),
+	evm_setNonce: fixed([ADDR, '0x3']),
+	hardhat_setNonce: fixed([ADDR, '0x4']),
+	anvil_setNonce: fixed([ADDR, '0x5']),
+	evm_setCode: fixed([ADDR, '0x6001']),
+	hardhat_setCode: fixed([ADDR, '0x6002']),
+	anvil_setCode: fixed([ADDR, '0x6003']),
+	evm_setStorageAt: fixed([ADDR, '0x1', '0x07']),
+	hardhat_setStorageAt: fixed([ADDR, '0x2', word(8)]),
+	anvil_setStorageAt: fixed([ADDR, '0x3', word(9)]),
+	evm_setAccount: fixed([
+		ADDR,
+		{balance: '0x5', nonce: '0x1', code: '0x6000', storage: {'0x4': word(4)}},
+	]),
+	// blocks
+	evm_mine: fixed([]),
+	anvil_mine: fixed(['0x2']),
+	hardhat_mine: fixed(['0x1', '0x3']),
+	eth_sendRawTransaction: async () => [await signed(0)],
+	eth_sendRawTransactionSync: async () => [await signed(0)],
+	evm_sendRawTransactionAs: async () => [
+		await signed(0, 1n, account2),
+		account.address,
+	],
+	evm_sendRawTransactionSyncAs: async () => [
+		await signed(0, 1n, account2),
+		account.address,
+	],
+	// replaces the chain (after a snapshot and a cheat, see `everyMethod`)
+	evm_revert: fixed(['0x0']),
+	anvil_revert: fixed(['0x0']),
+	evm_snapshot: fixed([]),
+	anvil_snapshot: fixed([]),
+	// the clock
+	evm_increaseTime: fixed([100]),
+	evm_setNextBlockTimestamp: fixed([4_000_000_000]),
+	anvil_setBlockTimestampInterval: fixed([5]),
+	anvil_removeBlockTimestampInterval: fixed([]),
+	// reads
+	eth_blockNumber: fixed([]),
+	eth_chainId: fixed([]),
+	net_version: fixed([]),
+	eth_gasPrice: fixed([]),
+	eth_maxPriorityFeePerGas: fixed([]),
+	eth_call: fixed([{from: account.address, to: ADDR}, 'latest']),
+	eth_estimateGas: fixed([{from: account.address, to: ADDR, value: '0x1'}]),
+	eth_fillTransaction: fixed([{from: account.address, to: ADDR}]),
+	eth_feeHistory: fixed(['0x1', 'latest', [50]]),
+	eth_getBalance: fixed([ADDR, 'latest']),
+	eth_getCode: fixed([ADDR, 'latest']),
+	eth_getStorageAt: fixed([ADDR, '0x0', 'latest']),
+	eth_getTransactionCount: fixed([ADDR, 'latest']),
+	eth_getBlockByNumber: fixed(['latest', true]),
+	eth_getBlockByHash: async (n) => [
+		(
+			(await n.request({
+				method: 'eth_getBlockByNumber',
+				params: ['0x0', false],
+			})) as any
+		).hash,
+		false,
+	],
+	eth_getTransactionByHash: fixed(['0x' + '00'.repeat(32)]),
+	eth_getTransactionReceipt: fixed(['0x' + '00'.repeat(32)]),
+	eth_getLogs: fixed([{fromBlock: '0x0'}]),
+	eth_subscribe: fixed(['newHeads']),
+	eth_unsubscribe: fixed(['0x1']),
+	// refused (execution-only)
+	eth_accounts: fixed([]),
+	eth_sendTransaction: fixed([{from: account.address, to: ADDR}]),
+	eth_sign: fixed([account.address, '0x00']),
+	eth_signTransaction: fixed([{from: account.address}]),
+	personal_sign: fixed(['0x00', account.address]),
+	personal_unlockAccount: fixed([account.address, '']),
+	wallet_addEthereumChain: fixed([{}]),
+	wallet_switchEthereumChain: fixed([{chainId: '0x1'}]),
+};
+
+export async function runMorePersistenceLogChecks(
+	node: NodeFactory,
+	reloadDiff: ReloadDiff,
+	methods: string[],
+	db: string,
+) {
+	// ---- every method ----
+	const everyMethod: Record<
+		string,
+		{outcome: string; cheatRecord?: boolean; diff: string | undefined}
+	> = {};
+	for (const method of methods) {
+		const params = PARAMS[method];
+		if (params === undefined) {
+			everyMethod[method] = {outcome: 'UNTESTED', diff: 'no PARAMS entry'};
+			continue;
+		}
+		const mem = new MemoryLog();
+		const a = await node(mem);
+		if (method === 'evm_revert' || method === 'anvil_revert') {
+			await a.request({method: 'evm_snapshot', params: []});
+			await a.request({method: 'evm_setBalance', params: [ADDR, '0x77']});
+			await a.mine();
+		}
+		let outcome = 'ok';
+		try {
+			await a.request({method, params: await params(a)});
+		} catch (e) {
+			outcome = `refused: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
+		}
+		everyMethod[method] = {
+			outcome,
+			...(STATE_CHEATS.includes(method)
+				? {
+						cheatRecord: mem.records.some(
+							(r) => r.kind === 'cheat' && r.method === method,
+						),
+					}
+				: {}),
+			diff: await reloadDiff(a, mem.fork()),
+		};
+		await a.dispose();
+	}
+
+	// ---- bare options: no stateHistory, recover mode, no blockEnv ----
+	const bareOptions = await (async () => {
+		const bare: NodeOptions = {
+			senderMode: 'recover',
+			stateHistory: undefined,
+			blockEnv: undefined,
+		};
+		const mem = new MemoryLog({compactEvery: 5});
+		const a = await node(mem, bare);
+		const steps = SCENARIO.filter(
+			(s) => !s.name.startsWith('a trusted-sender'),
+		);
+		const perStep: (string | undefined)[] = [];
+		await runScenario(
+			{node: a, wallet: walletFor(a)},
+			async () => {
+				perStep.push(await reloadDiff(a, mem.fork(), bare));
+			},
+			steps,
+		);
+		await a.dispose();
+		return {
+			steps: perStep.length,
+			diffs: perStep.filter((d) => d !== undefined),
+		};
+	})();
+
+	// ---- failure paths that compact instead of appending ----
+	const failurePaths = await (async () => {
+		// A batch that fails after a transaction executed (manual mining, two
+		// transactions with one nonce): the first committed, no block was stored.
+		const batch = await (async () => {
+			const mem = new MemoryLog();
+			const a = await node(mem, {miningConfig: {type: 'manual'}});
+			await a.request({
+				method: 'eth_sendRawTransaction',
+				params: [await signed(0, 1n)],
+			});
+			await a.request({
+				method: 'eth_sendRawTransaction',
+				params: [await signed(0, 2n)],
+			});
+			let error = 'DID NOT FAIL';
+			const before = mem.calls.length;
+			await a.mine().catch((e) => (error = String(e?.message ?? e)));
+			const calls = mem.calls.slice(before);
+			const diff = await reloadDiff(a, mem.fork());
+			await a.dispose();
+			return {error: error.slice(0, 40), calls, diff};
+		})();
+		// `evm_setAccount` failing on its code after writing its balance.
+		const setAccountHalf = await (async () => {
+			const mem = new MemoryLog();
+			const a = await node(mem);
+			let error = 'DID NOT FAIL';
+			const before = mem.calls.length;
+			await a
+				.request({
+					method: 'evm_setAccount',
+					params: [ADDR, {balance: '0x55', code: '0xzz'}],
+				})
+				.catch((e) => (error = String(e?.message ?? e)));
+			const calls = mem.calls.slice(before);
+			const balance = await a.request({
+				method: 'eth_getBalance',
+				params: [ADDR, 'latest'],
+			});
+			const diff = await reloadDiff(a, mem.fork());
+			await a.dispose();
+			return {error: error.slice(0, 40), calls, balance, diff};
+		})();
+		// `loadState` failing part way (a malformed account after a good one).
+		const loadStatePart = await (async () => {
+			const donor = await node(undefined);
+			await donor.request({method: 'evm_setBalance', params: [ADDR, '0x99']});
+			const dump = await donor.dumpState();
+			await donor.dispose();
+			const bad = {
+				...dump,
+				accounts: {
+					...dump.accounts,
+					['0x00000000000000000000000000000000000000bb']: '0xzz',
+				},
+			};
+			const mem = new MemoryLog();
+			const a = await node(mem);
+			let error = 'DID NOT FAIL';
+			const before = mem.calls.length;
+			await a.loadState(bad).catch((e) => (error = String(e?.message ?? e)));
+			const calls = mem.calls.slice(before);
+			const diff = await reloadDiff(a, mem.fork());
+			await a.dispose();
+			return {error: error.slice(0, 40), calls, diff};
+		})();
+		return {batch, setAccountHalf, loadStatePart};
+	})();
+
+	// ---- a store that cannot be written ----
+	const storageFailure = await (async () => {
+		// An append fails, then the compaction a read owes fails too: the
+		// transaction rejects, the read resolves (reporting it), the next read does
+		// not retry, and the next transaction writes the base dump once the store
+		// works again.
+		const reads = await (async () => {
+			const mem = new MemoryLog();
+			const a = await node(mem);
+			await a.request({
+				method: 'eth_sendRawTransactionSync',
+				params: [await signed(0)],
+			});
+			mem.failNextAppend = true;
+			mem.failCompactions = 1;
+			let txError = 'DID NOT FAIL';
+			await a
+				.request({
+					method: 'eth_sendRawTransactionSync',
+					params: [await signed(1)],
+				})
+				.catch((e) => (txError = String(e?.message ?? e)));
+			const c0 = mem.calls.length;
+			const head = await a.request({method: 'eth_blockNumber', params: []});
+			const firstRead = mem.calls.slice(c0);
+			const c1 = mem.calls.length;
+			await a.request({method: 'eth_blockNumber', params: []});
+			const secondRead = mem.calls.slice(c1);
+			const c2 = mem.calls.length;
+			await a.request({
+				method: 'eth_sendRawTransactionSync',
+				params: [await signed(2)],
+			});
+			const nextTx = mem.calls.slice(c2);
+			const diff = await reloadDiff(a, mem.fork());
+			await a.dispose();
+			return {
+				txError: txError.slice(0, 30),
+				head,
+				firstRead,
+				secondRead,
+				nextTx,
+				diff,
+			};
+		})();
+		// The base dump a fresh store needs cannot be written at startup: the
+		// node still starts, and its first transaction writes the base dump rather
+		// than appending over nothing.
+		const startup = await (async () => {
+			const mem = new MemoryLog();
+			mem.failCompactions = 1;
+			const a = await node(mem);
+			const startCalls = [...mem.calls];
+			await a.request({
+				method: 'eth_sendRawTransactionSync',
+				params: [await signed(0)],
+			});
+			const diff = await reloadDiff(a, mem.fork());
+			const calls = [...mem.calls];
+			await a.dispose();
+			return {startCalls, calls, diff};
+		})();
+		// An UNTAGGED base dump (0.10.0's) that cannot be rewritten tagged at
+		// startup: no record may be appended over it (a later load would drop it).
+		const untagged = await (async () => {
+			const donor = await node(undefined);
+			await donor.request({
+				method: 'eth_sendRawTransactionSync',
+				params: [await signed(0)],
+			});
+			const dump = await donor.dumpState();
+			await donor.dispose();
+			const mem = new MemoryLog();
+			mem.base = dump;
+			mem.failCompactions = 1;
+			const a = await node(mem);
+			await a.request({
+				method: 'eth_sendRawTransactionSync',
+				params: [await signed(1)],
+			});
+			const calls = [...mem.calls];
+			const diff = await reloadDiff(a, mem.fork());
+			await a.dispose();
+			return {calls, diff};
+		})();
+		return {reads, startup, untagged};
+	})();
+
+	// ---- the receipts digest covers execution, not the serialisation ----
+	const digest = await (async () => {
+		const a = await node(undefined);
+		const r = (await a.request({
+			method: 'eth_sendRawTransactionSync',
+			params: [await signed(0)],
+		})) as any;
+		await a.dispose();
+		const receipt: SerializedReceipt = {
+			transactionHash: r.transactionHash,
+			transactionIndex: 0,
+			blockNumber: 1,
+			blockHash: r.blockHash,
+			from: r.from,
+			to: r.to,
+			contractAddress: null,
+			cumulativeGasUsed: r.cumulativeGasUsed,
+			gasUsed: r.gasUsed,
+			effectiveGasPrice: r.effectiveGasPrice,
+			status: 1,
+			type: 2,
+			logs: [],
+			logsBloom: r.logsBloom,
+		};
+		const base = receiptsDigest([receipt]);
+		// A field added, the keys reordered, a quantity written another way.
+		const reshaped = JSON.parse(
+			JSON.stringify({blobGasUsed: '0x0', ...receipt}),
+		);
+		const reordered = Object.fromEntries(
+			Object.entries(reshaped).reverse(),
+		) as any;
+		reordered.gasUsed =
+			'0x' + BigInt(receipt.gasUsed).toString(16).padStart(8, '0');
+		return {
+			sameUnderReshaping: receiptsDigest([reordered]) === base,
+			gasChanges:
+				receiptsDigest([
+					{
+						...receipt,
+						gasUsed: '0x' + (BigInt(receipt.gasUsed) + 1n).toString(16),
+					},
+				]) !== base,
+			statusChanges: receiptsDigest([{...receipt, status: 0}]) !== base,
+			logChanges:
+				receiptsDigest([
+					{
+						...receipt,
+						logs: [{address: ADDR, topics: [], data: '0x01'} as any],
+					},
+				]) !== base,
+		};
+	})();
+
+	// ---- computeStateRoot turned on or off between writing and reloading ----
+	const rootToggle: Record<string, unknown> = {};
+	for (const [writer, reader] of [
+		[false, true],
+		[true, false],
+	] as const) {
+		const mem = new MemoryLog({compactEvery: 1_000_000});
+		const a = await node(mem, {computeStateRoot: writer});
+		await runScenario(
+			{node: a, wallet: walletFor(a)},
+			undefined,
+			SCENARIO.slice(0, 4),
+		);
+		let b: SlimNode | undefined;
+		let error: string | undefined;
+		try {
+			b = await node(mem.fork(), {computeStateRoot: reader});
+		} catch (e) {
+			error = String((e as Error)?.message ?? e);
+		}
+		const pick = async (n: SlimNode) => {
+			const f = await fingerprint(n, {historyBlocks: 16});
+			const d = f.dump as any;
+			return {
+				receipts: f.receipts,
+				logs: f.logs,
+				hashes: (f.blocks as any[]).map((x) => x.hash),
+				state: [d.accounts, d.code, d.storage],
+				history: f.history,
+			};
+		};
+		rootToggle[`${writer}->${reader}`] = {
+			error,
+			diff: b ? firstDifference(await pick(a), await pick(b)) : 'NOT LOADED',
+		};
+		await a.dispose();
+		await b?.dispose();
+	}
+
+	// ---- dispose waits for background persistence ----
+	const dispose = await (async () => {
+		const mem = new MemoryLog({compactEvery: 2});
+		const a = await node(mem);
+		let open!: () => void;
+		mem.compactGate = new Promise<void>((r) => (open = r));
+		await a.request({
+			method: 'eth_sendRawTransactionSync',
+			params: [await signed(0)],
+		});
+		await a.request({
+			method: 'eth_sendRawTransactionSync',
+			params: [await signed(1)],
+		});
+		let disposed = false;
+		const d = a.dispose().then(() => (disposed = true));
+		await sleep(40);
+		const disposedWhileWriting = disposed;
+		open();
+		await d;
+		// The caller clears the store and starts a new chain on it: the old base
+		// dump has landed before `dispose` resolved, so nothing brings it back.
+		mem.base = null;
+		mem.covers = undefined;
+		mem.records = [];
+		const b = await node(mem);
+		await sleep(40);
+		const head = await b.request({method: 'eth_blockNumber', params: []});
+		await b.dispose();
+		const c = await node(mem.fork());
+		const reloadedHead = await c.request({
+			method: 'eth_blockNumber',
+			params: [],
+		});
+		await c.dispose();
+		return {disposedWhileWriting, disposedAfter: disposed, head, reloadedHead};
+	})();
+
+	// ---- compaction cannot stall ----
+	const noStall = await (async () => {
+		// Transactions and cheats issued WITHOUT awaiting, so a cheat always lands
+		// between a block and the compaction it made due: the log must still be
+		// compacted (a compaction no longer waits for a block boundary) and reload
+		// exactly, stateHistory included.
+		const mem = new MemoryLog({compactEvery: 2});
+		const a = await node(mem);
+		const all: Promise<unknown>[] = [];
+		for (let i = 0; i < 8; i++) {
+			all.push(
+				a.request({
+					method: 'eth_sendRawTransactionSync',
+					params: [await signed(i)],
+				}),
+			);
+			all.push(
+				a.request({
+					method: 'evm_setBalance',
+					params: [ADDR, '0x' + (i + 1).toString(16)],
+				}),
+			);
+		}
+		await Promise.all(all);
+		await sleep(30);
+		const compactions = mem.calls.filter((c) => /^compact \d+$/.test(c)).length;
+		const pipelined = {
+			compactions,
+			recordsLeft: mem.records.length,
+			diff: await reloadDiff(a, mem.fork()),
+		};
+		await a.dispose();
+
+		// A session that ends on a cheat still gets its idle compaction.
+		const memIdle = new MemoryLog({
+			compactEvery: 1_000_000,
+			compactWhenIdle: {afterMs: 30, minRecords: 2},
+		});
+		const b = await node(memIdle);
+		await b.request({
+			method: 'eth_sendRawTransactionSync',
+			params: [await signed(0)],
+		});
+		await b.request({method: 'evm_setBalance', params: [ADDR, '0x1']});
+		await sleep(120);
+		const endsOnCheat = {
+			compactions:
+				memIdle.calls.filter((c) => /^compact \d+$/.test(c)).length - 1,
+			recordsLeft: memIdle.records.length,
+			diff: await reloadDiff(b, memIdle.fork()),
+		};
+		await b.dispose();
+		return {pipelined, endsOnCheat};
+	})();
+
+	// ---- two writers on one store: one writer's chain, or a refusal ----
+	// Two nodes on one store write records under the same `seq`s, and the last
+	// write of each `seq` wins. When one writer wrote every surviving record, its
+	// chain loads, exactly; when the survivors mix the two, the first block
+	// whose parent is not the head refuses the load. Never a mixed chain.
+	const twoWriters: Record<string, unknown> = {};
+	for (const [label, aBlocks, bBlocks] of [
+		['same length, b last', 2, 2],
+		['a longer', 2, 1],
+	] as const) {
+		const name = `${db}-two-writers-${aBlocks}-${bBlocks}`;
+		await createIndexedDBPersistence({db: name}).clear();
+		const a = await node(createIndexedDBPersistence({db: name}));
+		const b = await node(createIndexedDBPersistence({db: name}));
+		for (let i = 0; i < Math.max(aBlocks, bBlocks); i++) {
+			if (i < aBlocks)
+				await a.request({
+					method: 'eth_sendRawTransactionSync',
+					params: [await signed(i, 1n)],
+				});
+			if (i < bBlocks)
+				await b.request({
+					method: 'eth_sendRawTransactionSync',
+					params: [await signed(i, 2n)],
+				});
+		}
+		const fpB = await fingerprint(b, {historyBlocks: 16});
+		await a.dispose();
+		await b.dispose();
+		try {
+			const c = await node(createIndexedDBPersistence({db: name}));
+			const diffFromB = firstDifference(
+				fpB,
+				await fingerprint(c, {historyBlocks: 16}),
+			);
+			await c.dispose();
+			twoWriters[label] = {loaded: true, diffFromB};
+		} catch (e) {
+			twoWriters[label] = {
+				loaded: false,
+				message: String((e as Error)?.message ?? e).slice(0, 160),
+			};
+		}
+	}
+
+	// ---- the old whole-dump IndexedDB adapter still reloads exactly ----
+	const wholeDumpAdapter = await (async () => {
+		const name = `${db}-whole-dump`;
+		await new Promise<void>((resolve) => {
+			const r = indexedDB.deleteDatabase(name);
+			r.onsuccess = r.onerror = r.onblocked = () => resolve();
+		});
+		const a = await node(createIndexedDBPersistence({db: name, log: false}));
+		await runScenario(
+			{node: a, wallet: walletFor(a)},
+			undefined,
+			SCENARIO.slice(0, 6),
+		);
+		const diff = await reloadDiff(
+			a,
+			createIndexedDBPersistence({db: name, log: false}),
+		);
+		await a.dispose();
+		return {diff};
+	})();
+
+	// ---- the recovery recipe the README gives for a refused chain ----
+	// Keep the base dump, drop the tail that does not replay:
+	//   const saved = await adapter.loadLog(); await adapter.save(saved.base);
+	const recovery = await (async () => {
+		const name = `${db}-recovery`;
+		const adapter = createIndexedDBPersistence({
+			db: name,
+			compactWhenIdle: false,
+			compactEvery: 3,
+		});
+		await adapter.clear();
+		const a = await node(adapter);
+		for (let i = 0; i < 5; i++)
+			await a.request({
+				method: 'eth_sendRawTransactionSync',
+				params: [await signed(i)],
+			});
+		await a.dispose();
+		const saved = (await adapter.loadLog())!;
+		const baseHead = saved.base!.blocks[saved.base!.blocks.length - 1].number;
+		// Damage the last record, so the chain no longer replays.
+		const last = {
+			...saved.records[saved.records.length - 1],
+			outcome: '0x' + '00'.repeat(32),
+		};
+		await adapter.appendLog([last as any]);
+		let refused = 'DID NOT REFUSE';
+		await node(createIndexedDBPersistence({db: name})).then(
+			(n) => n.dispose(),
+			(e) => (refused = String(e?.message ?? e)),
+		);
+		const again = (await adapter.loadLog())!;
+		await adapter.save(again.base!);
+		const b = await node(createIndexedDBPersistence({db: name}));
+		const head = Number(
+			await b.request({method: 'eth_blockNumber', params: []}),
+		);
+		await b.dispose();
+		return {
+			refused: refused.slice(0, 60),
+			baseHead,
+			recordsDropped: saved.records.length,
+			head,
+		};
+	})();
+
+	return {
+		recovery,
+		everyMethod,
+		bareOptions,
+		failurePaths,
+		storageFailure,
+		digest,
+		rootToggle,
+		dispose,
+		noStall,
+		twoWriters,
+		wholeDumpAdapter,
+	};
+}

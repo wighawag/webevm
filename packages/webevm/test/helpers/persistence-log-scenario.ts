@@ -476,6 +476,8 @@ export class MemoryLog implements LogPersistenceAdapter {
 	dead = false;
 	crash: Crash | undefined;
 	failNextAppend = false;
+	/** Reject this many compactions, nothing applied, then work again. */
+	failCompactions = 0;
 	appendGate: Promise<void> | undefined;
 	compactGate: Promise<void> | undefined;
 	/** Every call, in order, with what it carried. */
@@ -509,8 +511,12 @@ export class MemoryLog implements LogPersistenceAdapter {
 	}
 
 	async appendLog(records: readonly PersistedLogRecord[]): Promise<void> {
+		// Recorded even when dead, so a test sees what the node TRIED after the
+		// tab died.
+		this.calls.push(
+			`append ${records.map((r) => r.seq).join(',')}${this.dead ? ' (dead)' : ''}`,
+		);
 		if (this.dead) return never();
-		this.calls.push(`append ${records.map((r) => r.seq).join(',')}`);
 		const gate = this.appendGate;
 		this.appendGate = undefined;
 		if (gate) await gate;
@@ -528,8 +534,13 @@ export class MemoryLog implements LogPersistenceAdapter {
 	}
 
 	async compactLog(state: SerializedState, covers: number): Promise<void> {
+		this.calls.push(`compact ${covers}${this.dead ? ' (dead)' : ''}`);
 		if (this.dead) return never();
-		this.calls.push(`compact ${covers}`);
+		if (this.failCompactions > 0) {
+			this.failCompactions--;
+			this.calls.push('compact failed');
+			throw new Error('QuotaExceededError (simulated)');
+		}
 		const gate = this.compactGate;
 		this.compactGate = undefined;
 		if (gate) await gate;
