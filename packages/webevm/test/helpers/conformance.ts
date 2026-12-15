@@ -38,6 +38,7 @@
  * the reference against itself and pass every assertion below while proving
  * nothing at all.
  */
+import {readsBetweenTransactionsChangeNothing} from './read-purity.js';
 import {createVM, runTx, type VM} from '@ethereumjs/vm';
 import {MerkleStateManager} from '@ethereumjs/statemanager';
 import {Common, Mainnet} from '@ethereumjs/common';
@@ -2368,6 +2369,26 @@ async function runBattery(
 		steps.push({
 			label: 'every transaction ran on the installed engine',
 			mismatches: m,
+		});
+	}
+
+	// A READ BETWEEN TWO TRANSACTIONS CHANGES NO POST-STATE. The reference here
+	// is the same chain run with no reads (./read-purity.ts): every read shape
+	// whose leftovers an EVM could carry into the next transaction (the EIP-161
+	// touched set, the original-storage cache SSTORE prices against, transient
+	// storage, a CREATE's nonce) interleaved, and the blocks, receipts, dump and
+	// root compared byte for byte. Here so the guard is part of what an engine
+	// must pass, whatever happens to the persistence code that found the leak.
+	{
+		const r = await readsBetweenTransactionsChangeNothing(installedEngine);
+		steps.push({
+			label: 'a read between two transactions changes no post-state',
+			mismatches:
+				r.diff === undefined
+					? r.readsRun > 15
+						? []
+						: [`only ${r.readsRun} reads ran`]
+					: [r.diff],
 		});
 	}
 

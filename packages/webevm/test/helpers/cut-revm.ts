@@ -134,6 +134,8 @@
  *   - 'snapshots'    : the SHARED snapshot battery (helpers/snapshots.ts):
  *                      `evm_snapshot` / `evm_revert` restore what revm then
  *                      executes the continuing chain over
+ *   - 'read-purity'  : the SHARED read-purity differential
+ *                      (helpers/read-purity.ts) on revm
  *   - 'persistence-log': the SHARED persistence log battery
  *                      (helpers/persistence-log.ts) on revm, plus a log across
  *                      engines (helpers/persistence-log-engines.ts)
@@ -182,6 +184,7 @@ import {
 } from './revm-persistence-reload.js';
 import {revmWorkerRoundtrip} from './revm-worker-roundtrip.js';
 import {runPersistenceLogChecks} from './persistence-log.js';
+import {runReadPurityChecks} from './read-purity.js';
 import {runPersistenceLogEngineChecks} from './persistence-log-engines.js';
 import {
 	persistenceLogWriteBoth,
@@ -525,6 +528,17 @@ const cut: CodeUnderTest = {
 			return {results, timings, errors, env: captureEnv()};
 		}
 
+		if (ctx.params.mode === 'read-purity') {
+			try {
+				const wasm = await WebAssembly.compile(bundlerResolvedWasm);
+				results.readPurity = await runReadPurityChecks(() =>
+					createRevmEngine({wasm}),
+				);
+			} catch (e) {
+				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));
+			}
+			return {results, timings, errors, env: captureEnv()};
+		}
 		if (
 			ctx.params.mode === 'persistence-log' ||
 			ctx.params.mode === 'persistence-log-reload' ||

@@ -113,14 +113,23 @@ export function createEthereumjsEngine(deps: {
 				};
 			} finally {
 				await stateManager.revert();
-				// ...AND AFTER IT, for the transaction that follows: `runTx` does not
-				// clean the journal when it STARTS, only when it ends (`cleanup()`, which
-				// first deletes every TOUCHED account that is empty, EIP-161). So a read
-				// left its touched set behind, and the next transaction deleted an empty
-				// account the read had merely called (a genesis or cheat-made one), which a
-				// node that never served the read keeps: a read changed state, and a chain
-				// replayed without its reads (ADR 0019) came out different. Cleaning here
-				// is the same reset as above, and touches no account.
+				// ...AND AFTER IT, for the transaction that follows. Two leftovers, both
+				// measured by `test/helpers/read-purity.ts`:
+				//  - the journal. `runTx` STARTS with `journal.cleanup()` (`@ethereumjs/vm`
+				//    10.1.2, `runTx.js`), which is EIP-161's end-of-transaction cleanup: it
+				//    DELETES every touched account that is empty. So the touched set a read
+				//    left behind made the next transaction delete an empty account (a
+				//    genesis or cheat-made one, or a precompile) the read had merely called,
+				//    which a node that never served the read keeps.
+				//  - the original-storage cache, which SSTORE prices against (EIP-2200 /
+				//    EIP-3529) and `runTx` clears only when it ENDS. A read caches the
+				//    value it saw first, so a historical read, a read with a state override,
+				//    or a read followed by `evm_setStorageAt` or `evm_revert` made the next
+				//    transaction's SSTORE pay (and refund) against a value that was never
+				//    the block's: different gas, different receipts.
+				// Either way a read changed what a later block does, and a chain replayed
+				// without its reads (ADR 0019) came out different. Cleaning here is the
+				// same reset as above, and touches no account.
 				evm.journal?.cleanJournal?.();
 				stateManager.originalStorageCache?.clear?.();
 			}

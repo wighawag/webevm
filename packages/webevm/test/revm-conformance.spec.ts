@@ -97,6 +97,10 @@ test('differential conformance with the revm engine installed (without and with 
 
 		// Field-by-field equality against the trie-backed reference → zero diffs.
 		expect(served.totalMismatches).toBe(0);
+		// The read-purity guard ran on revm too (helpers/read-purity.ts).
+		expect(served.steps.map((s: any) => s.label)).toContain(
+			'a read between two transactions changes no post-state',
+		);
 
 		// Sanity: the same full battery, not a short-circuited subset. Same bound as
 		// `conformance.spec.ts` uses for each of its two modes.

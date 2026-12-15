@@ -74,6 +74,10 @@ test('slim-node differential conformance vs trie-backed @ethereumjs/vm reference
 		expect(c[mode].steps.map((s: any) => s.label)).toContain(
 			'block environment through a contract',
 		);
+		// ...and the read-purity guard (helpers/read-purity.ts).
+		expect(c[mode].steps.map((s: any) => s.label)).toContain(
+			'a read between two transactions changes no post-state',
+		);
 	}
 
 	// The VALUE-BEARING-READ step ran too, in both modes, and for the same

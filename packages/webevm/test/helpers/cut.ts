@@ -141,6 +141,10 @@
  *                            through ./cut-revm.ts)
  *   - 'snapshot-cost'      : what a snapshot and a revert cost at a few state
  *                            sizes (the README's numbers)
+ *   - 'read-purity'        : a read changes nothing a later block does: one
+ *                            chain with no reads, with each read shape, and
+ *                            with every read, byte for byte.
+ *                            ENGINE-PARAMETERISED (revm through ./cut-revm.ts)
  *   - 'persistence-log'    : the persistence log (ADR 0019): a reload after
  *                            every kind of record, crashes at every point,
  *                            refusals, what existed before, concurrency and
@@ -223,6 +227,7 @@ import {runGenesisCheatsPerf} from './genesis-cheats-perf.js';
 import {runStateRoundTrip} from './state-roundtrip.js';
 import {persistWrite, persistRead} from './persistence-reload.js';
 import {runPersistenceLogChecks} from './persistence-log.js';
+import {runReadPurityChecks} from './read-purity.js';
 import {
 	persistenceLogWriteBoth,
 	persistenceLogReadBoth,
@@ -439,6 +444,14 @@ const cut: CodeUnderTest = {
 			return {results, timings, errors, env: captureEnv()};
 		}
 
+		if (ctx.params.mode === 'read-purity') {
+			try {
+				results.readPurity = await runReadPurityChecks();
+			} catch (e) {
+				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));
+			}
+			return {results, timings, errors, env: captureEnv()};
+		}
 		if (ctx.params.mode === 'persistence-log') {
 			try {
 				results.persistenceLog = await runPersistenceLogChecks({
