@@ -2,20 +2,20 @@
  * persistence.ts — the IndexedDB persistence adapter for the node, and an
  * in-memory one.
  *
- * `createIndexedDBPersistence()` keeps a LOG (ADR 0019): a snapshot (one
+ * `createIndexedDBPersistence()` keeps a LOG (ADR 0019): a base dump (one
  * `dumpState`, tagged with the last record it covers) plus one record per mined
  * block and per state cheat, so a block costs one small `put` however long the
  * chain is, instead of a structured clone of the whole chain. Before the log it
  * wrote the whole dump after every block, as `createMemoryPersistence()` and any
  * adapter with only `load` / `save` still do.
  *
- * THE LAYOUT IS THE OLD ONE, EXTENDED IN PLACE: the snapshot is the record the
+ * THE LAYOUT IS THE OLD ONE, EXTENDED IN PLACE: the base dump is the record the
  * adapter always wrote, in the same database, object store and key, so a chain
  * saved by an earlier version loads unchanged; and the log records live in that
  * SAME store under array keys `[key, seq]`, which IndexedDB orders after every
- * string key, so they never collide with the snapshot and a range over
+ * string key, so they never collide with the base dump and a range over
  * `[key, ...]` reads one chain's log. No new object store means no version
- * bump: an earlier webevm still opens the database (and reads the snapshot),
+ * bump: an earlier webevm still opens the database (and reads the base dump),
  * and deleting the database deletes the log with it.
  */
 import type {
@@ -39,10 +39,10 @@ export interface IndexedDBPersistenceOptions {
 	 * `true`.
 	 */
 	log?: boolean;
-	/** See {@link LogPersistenceAdapter.snapshotEvery}. */
-	snapshotEvery?: number;
-	/** See {@link LogPersistenceAdapter.snapshotWhenIdle}. */
-	snapshotWhenIdle?: {afterMs: number; minRecords: number} | false;
+	/** See {@link LogPersistenceAdapter.compactEvery}. */
+	compactEvery?: number;
+	/** See {@link LogPersistenceAdapter.compactWhenIdle}. */
+	compactWhenIdle?: {afterMs: number; minRecords: number} | false;
 }
 
 /**
@@ -52,21 +52,21 @@ export interface IndexedDBPersistenceOptions {
 export interface IndexedDBPersistence
 	extends PersistenceAdapter, LogPersistenceAdapter {
 	/**
-	 * The saved chain as ONE dump, when it is one: the snapshot, when no log
+	 * The saved chain as ONE dump, when it is one: the base dump, when no log
 	 * record follows it. THROWS when records follow it, since only a node can
 	 * replay them: pass the adapter to `createNode` instead.
 	 */
 	load(): Promise<SerializedState | null>;
 	/**
-	 * Save `state` as the whole chain: it replaces the snapshot and drops the
+	 * Save `state` as the whole chain: it replaces the base dump and drops the
 	 * log, so the next node loads exactly `state`.
 	 */
 	save(state: SerializedState): Promise<void>;
-	/** Delete the saved chain (snapshot and log). */
+	/** Delete the saved chain (base dump and log). */
 	clear(): Promise<void>;
 }
 
-/** The tag a snapshot carries in the store, beside the dump's own fields. */
+/** The tag a base dump carries in the store, beside the dump's own fields. */
 interface StoredSnapshotTag {
 	format: 1;
 	covers: number;
@@ -158,15 +158,15 @@ export function createIndexedDBPersistence(
 		]);
 		if (stored === undefined && records.length === 0) return null;
 		return {
-			snapshot: stored === undefined ? null : untag(stored),
+			base: stored === undefined ? null : untag(stored),
 			...(stored?.log === undefined ? {} : {covers: stored.log.covers}),
 			records,
 		};
 	}
 
 	return {
-		snapshotEvery: opts.snapshotEvery,
-		snapshotWhenIdle: opts.snapshotWhenIdle,
+		compactEvery: opts.compactEvery,
+		compactWhenIdle: opts.compactWhenIdle,
 		loadLog,
 
 		async appendLog(records: readonly PersistedLogRecord[]): Promise<void> {
@@ -177,10 +177,10 @@ export function createIndexedDBPersistence(
 			return done(tx);
 		},
 
-		async writeSnapshot(state: SerializedState, covers: number): Promise<void> {
+		async compactLog(state: SerializedState, covers: number): Promise<void> {
 			const db = await getDb();
-			// ONE TRANSACTION: the snapshot and the truncation commit together, so
-			// there is no moment where both the snapshot and the records it covers are
+			// ONE TRANSACTION: the base dump and the truncation commit together, so
+			// there is no moment where both the base dump and the records it covers are
 			// gone or both are kept. The node would cope with the second (it skips a
 			// covered record), not with a record above `covers` dropped, which this
 			// range cannot reach.
@@ -194,20 +194,20 @@ export function createIndexedDBPersistence(
 
 		async load(): Promise<SerializedState | null> {
 			const log = await loadLog();
-			if (log === null || log.snapshot === null) {
+			if (log === null || log.base === null) {
 				if (log !== null && log.records.length > 0)
 					throw new Error(
-						`webevm: the IndexedDB store '${storeName}' of database '${dbName}' holds a log for '${key}' and no snapshot: it cannot be read as one state.`,
+						`webevm: the IndexedDB store '${storeName}' of database '${dbName}' holds a log for '${key}' and no base: it cannot be read as one state.`,
 					);
 				return null;
 			}
 			const covers = log.covers ?? Infinity;
 			if (log.records.some((r) => r.seq > covers))
 				throw new Error(
-					`webevm: the chain saved under '${key}' is a snapshot plus a log of later blocks, which only a node can replay. ` +
+					`webevm: the chain saved under '${key}' is a base dump plus a log of later blocks, which only a node can replay. ` +
 						`Pass this adapter to createNode({persistence}) to load it, or read the node's dumpState() once it is loaded.`,
 				);
-			return log.snapshot;
+			return log.base;
 		},
 
 		async save(state: SerializedState): Promise<void> {

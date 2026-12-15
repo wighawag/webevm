@@ -3,7 +3,7 @@
  * helpers/persistence-log.ts) on the default engine, in real Chromium:
  * a reload after every kind of record, a crash at every point, the refusals,
  * what existed before the log, one request at a time with persistence in
- * flight, and the snapshot policy (persistence-log-expected.ts).
+ * flight, and the base dump policy (persistence-log-expected.ts).
  */
 import {test} from '@playwright/test';
 import {fileURLToPath} from 'node:url';

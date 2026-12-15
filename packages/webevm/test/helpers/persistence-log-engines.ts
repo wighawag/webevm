@@ -75,7 +75,7 @@ export async function runPersistenceLogEngineChecks(makeRevm: EngineFactory) {
 		writer: () => Promise<Engine | undefined>,
 		reader: () => Promise<Engine | undefined>,
 	) {
-		const mem = new MemoryLog({snapshotEvery: 1_000_000});
+		const mem = new MemoryLog({compactEvery: 1_000_000});
 		const a = await make(mem, await writer());
 		await runScenario({node: a, wallet: walletFor(a)});
 		const b = await make(mem.fork(), await reader());
@@ -99,7 +99,7 @@ export async function runPersistenceLogEngineChecks(makeRevm: EngineFactory) {
 	const revmToDefault = await across(makeRevm, async () => undefined);
 
 	// Written by revm as it is, replayed by a revm that executes differently.
-	const mem = new MemoryLog({snapshotEvery: 1_000_000});
+	const mem = new MemoryLog({compactEvery: 1_000_000});
 	const a = await make(mem, await makeRevm());
 	await runScenario(
 		{node: a, wallet: walletFor(a)},

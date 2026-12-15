@@ -66,8 +66,8 @@ export interface PersistenceAdapter {
 }
 
 /**
- * A PERSISTENCE ADAPTER THAT KEEPS A LOG (`docs/adr/0019-persistence-is-a-log-of-blocks-over-a-periodic-snapshot.md`):
- * a SNAPSHOT (a `dumpState`, tagged with the last record it covers) plus an
+ * A PERSISTENCE ADAPTER THAT KEEPS A LOG (`docs/adr/0019-persistence-is-a-log-of-blocks-over-a-base-dump.md`):
+ * a BASE DUMP (a `dumpState`, tagged with the last record it covers) plus an
  * append-only list of RECORDS, one per mined block and one per state cheat, so
  * that saving a block costs that block and not the whole chain.
  * `createIndexedDBPersistence()` is one; a node handed an object with these
@@ -79,60 +79,60 @@ export interface PersistenceAdapter {
  *     request resolves only once its block is durable (the guarantee the
  *     whole-dump `save` gives, ADR 0012). Records arrive in `seq` order, each
  *     `seq` one more than the last, across calls.
- *   - `writeSnapshot(state, covers)` may still be running when the next
- *     `appendLog` is called (a snapshot is taken off the request path), but a
- *     second `writeSnapshot` is never issued before the first settled, and every
+ *   - `compactLog(state, covers)` may still be running when the next
+ *     `appendLog` is called (a compaction is taken off the request path), but a
+ *     second `compactLog` is never issued before the first settled, and every
  *     record appended after it has a `seq` above `covers`.
  *
  * WHAT THE NODE NEEDS FROM IT:
  *   - each `appendLog` durable before it resolves; a crash may lose the call in
  *     flight, or a SUFFIX of its records, never a record in the middle;
- *   - `writeSnapshot` replaces the snapshot and may then drop the records at or
+ *   - `compactLog` replaces the base dump and may then drop the records at or
  *     below `covers`, in either order and not necessarily atomically: a record
- *     the snapshot covers is skipped on load, and it must NEVER drop a record
+ *     the base dump covers is skipped on load, and it must NEVER drop a record
  *     above `covers`;
- *   - `loadLog` returns the snapshot, its `covers` tag, and every record it
+ *   - `loadLog` returns the base dump, its `covers` tag, and every record it
  *     holds in ascending `seq`.
  *
  * The same rule as `save` holds for all three: they are awaited while the node
  * is held, so they must not call back into the node.
  */
 export interface LogPersistenceAdapter {
-	/** The saved snapshot and log, or `null` when nothing was ever saved. */
+	/** The saved base dump and log, or `null` when nothing was ever saved. */
 	loadLog(): Promise<PersistedLog | null>;
 	/** Append records, durably, before resolving. */
 	appendLog(records: readonly PersistedLogRecord[]): Promise<void>;
 	/**
-	 * Replace the snapshot with `state`, which holds the effect of every record
+	 * Replace the base dump with `state`, which holds the effect of every record
 	 * up to `covers`; the records at or below it may then be dropped.
 	 */
-	writeSnapshot(state: SerializedState, covers: number): Promise<void>;
+	compactLog(state: SerializedState, covers: number): Promise<void>;
 	/**
-	 * Take a snapshot once this many records have been appended since the last
-	 * one (default 256). It is taken as its own job right after the request that
+	 * COMPACT (write a new base dump and drop the records it covers) once this
+	 * many records have been appended since the last compaction (default 256). It is taken as its own job right after the request that
 	 * crossed the count resolves, never inside it. A smaller number makes a
 	 * reload replay less and costs more dumps.
 	 */
-	readonly snapshotEvery?: number;
+	readonly compactEvery?: number;
 	/**
-	 * Also take a snapshot when no record was appended for `afterMs`
+	 * Also compact when no record was appended for `afterMs`
 	 * milliseconds and at least `minRecords` are waiting (default `{afterMs:
 	 * 1000, minRecords: 32}`); `false` turns it off.
 	 */
-	readonly snapshotWhenIdle?: {afterMs: number; minRecords: number} | false;
+	readonly compactWhenIdle?: {afterMs: number; minRecords: number} | false;
 }
 
 /** What {@link LogPersistenceAdapter.loadLog} returns. */
 export interface PersistedLog {
-	/** The last snapshot written, or `null` if none ever was. */
-	snapshot: SerializedState | null;
+	/** The last base dump written, or `null` if none ever was. */
+	base: SerializedState | null;
 	/**
-	 * The `seq` of the last record the snapshot covers. ABSENT for a snapshot
+	 * The `seq` of the last record the base dump covers. ABSENT for a base dump
 	 * written by `save()` or by a version of webevm before the log, which covers
 	 * every record the store holds: those are older than it.
 	 */
 	covers?: number;
-	/** Every record held, in ascending `seq`, including any the snapshot covers. */
+	/** Every record held, in ascending `seq`, including any the base dump covers. */
 	records: PersistedLogRecord[];
 }
 
@@ -759,7 +759,7 @@ export interface NodeOptions {
 	miningConfig?: MiningConfig;
 	/**
 	 * Optional persistence adapter (e.g. IndexedDB). One with `loadLog` /
-	 * `appendLog` / `writeSnapshot` ({@link LogPersistenceAdapter}, which
+	 * `appendLog` / `compactLog` ({@link LogPersistenceAdapter}, which
 	 * `createIndexedDBPersistence()` returns) saves each block as one record;
 	 * one with only `load` / `save` saves the whole dump after each block.
 	 */

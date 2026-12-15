@@ -24,10 +24,10 @@ import {
 
 /**
  * Two databases: the adapter's default policy over the whole scenario, and a
- * LONG LOG (no snapshot after genesis, and no revert, whose snapshot would
+ * LONG LOG (no base dump after genesis, and no revert, whose base dump would
  * truncate it), so the reload replays every record.
  */
-const LONG = {snapshotEvery: 1_000_000_000, snapshotWhenIdle: false} as const;
+const LONG = {compactEvery: 1_000_000_000, compactWhenIdle: false} as const;
 const longSteps = SCENARIO.filter((s) => !s.name.startsWith('evm_snapshot'));
 
 export async function persistenceLogWriteBoth(

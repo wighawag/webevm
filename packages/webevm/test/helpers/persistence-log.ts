@@ -15,16 +15,16 @@
  *     its aliases, a trusted-sender tx, a revert, cheats after the head);
  *   - the whole log replayed from genesis, then the next block: `wholeReplay`;
  *   - roots: `computeStateRoot`; the real IndexedDB adapter, with its idle
- *     snapshot and its default policy: `indexedDB`;
+ *     base dump and its default policy: `indexedDB`;
  *   - other mining configs and a `loadState`: `manualMining`,
  *     `intervalMining`, `loadState`;
  *   - a crash at each point a tab can die: `crashes`;
  *   - a log that cannot be replayed exactly is refused, and nothing is written:
  *     `refusals`;
  *   - what existed before the log keeps working: `legacy`;
- *   - one request at a time (ADR 0012) with an append or a snapshot in flight:
+ *   - one request at a time (ADR 0012) with an append or a base dump in flight:
  *     `concurrency`;
- *   - the snapshot policy: `policy`.
+ *   - the base dump policy: `policy`.
  */
 import {
 	createNode,
@@ -107,7 +107,7 @@ export async function runPersistenceLogChecks(p: PersistenceLogParams) {
 	// ---- perStep: a reload after every step ----
 	const perStep: {name: string; diff: string | undefined}[] = [];
 	{
-		const mem = new MemoryLog({snapshotEvery: 4});
+		const mem = new MemoryLog({compactEvery: 4});
 		const a = await node(mem);
 		const ctx: ScenarioContext = {node: a, wallet: walletFor(a)};
 		await runScenario(ctx, async (step) => {
@@ -116,20 +116,20 @@ export async function runPersistenceLogChecks(p: PersistenceLogParams) {
 		await a.dispose();
 	}
 
-	// ---- wholeReplay: every record replayed onto the genesis snapshot ----
+	// ---- wholeReplay: every record replayed onto the genesis base dump ----
 	let wholeReplay: Record<string, unknown>;
 	{
-		const mem = new MemoryLog({snapshotEvery: 1_000_000});
+		const mem = new MemoryLog({compactEvery: 1_000_000});
 		const a = await node(mem);
 		const ctx: ScenarioContext = {node: a, wallet: walletFor(a)};
-		// Without the revert, whose snapshot would truncate the log.
+		// Without the revert, whose base dump would truncate the log.
 		await runScenario(
 			ctx,
 			undefined,
 			SCENARIO.filter((s) => !s.name.startsWith('evm_snapshot')),
 		);
 		const records = mem.records.length;
-		const snapshots = mem.calls.filter((c) => c.startsWith('snapshot'));
+		const compactions = mem.calls.filter((c) => c.startsWith('compact'));
 		const b = await node(mem.fork());
 		const diff = firstDifference(await fp(a), await fp(b));
 		// THE NEXT BLOCK, mined on both from the same raw transaction at the same
@@ -160,7 +160,7 @@ export async function runPersistenceLogChecks(p: PersistenceLogParams) {
 		}
 		wholeReplay = {
 			records,
-			snapshots,
+			compactions,
 			diff,
 			nextBlockDiff: firstDifference(next[0], next[1]),
 		};
@@ -171,7 +171,7 @@ export async function runPersistenceLogChecks(p: PersistenceLogParams) {
 	// ---- computeStateRoot: roots on both sides ----
 	let computeStateRootDiff: string | undefined;
 	{
-		const mem = new MemoryLog({snapshotEvery: 3});
+		const mem = new MemoryLog({compactEvery: 3});
 		const a = await node(mem, {computeStateRoot: true});
 		await runScenario({node: a, wallet: walletFor(a)});
 		computeStateRootDiff = await reloadDiff(a, mem.fork(), {
@@ -180,13 +180,13 @@ export async function runPersistenceLogChecks(p: PersistenceLogParams) {
 		await a.dispose();
 	}
 
-	// ---- indexedDB: the real adapter, idle snapshot, then default policy ----
+	// ---- indexedDB: the real adapter, idle base dump, then default policy ----
 	let indexedDB: Record<string, unknown>;
 	{
 		const db = `${p.db}-scenario`;
 		const idle = createIndexedDBPersistence({
 			db,
-			snapshotWhenIdle: {afterMs: 30, minRecords: 4},
+			compactWhenIdle: {afterMs: 30, minRecords: 4},
 		});
 		await idle.clear();
 		const a = await node(idle);
@@ -272,7 +272,7 @@ export async function runPersistenceLogChecks(p: PersistenceLogParams) {
 		};
 	}
 
-	// ---- loadState: the loaded chain becomes the snapshot ----
+	// ---- loadState: the loaded chain becomes the base dump ----
 	let loadState: Record<string, unknown>;
 	{
 		const other = await node(undefined);
@@ -503,11 +503,11 @@ async function runCrashChecks(
 		};
 	})();
 
-	// After the append, before the snapshot the policy queued: the tab dies the
+	// After the append, before the base dump the policy queued: the tab dies the
 	// moment the append lands.
 	const beforeSnapshot = await (async () => {
 		// The prefix leaves 6 records, so the next one crosses the policy.
-		const {mem, a, ctx} = await setUp({snapshotEvery: 7});
+		const {mem, a, ctx} = await setUp({compactEvery: 7});
 		const recordsBefore = mem.records.length;
 		const realAppend = mem.appendLog.bind(mem);
 		mem.appendLog = async (records) => {
@@ -521,15 +521,15 @@ async function runCrashChecks(
 		await sleep(50);
 		return {
 			recordsBefore,
-			snapshotCalls: mem.calls.filter((c) => c.startsWith('snapshot')).length,
+			snapshotCalls: mem.calls.filter((c) => c.startsWith('compact')).length,
 			diff: await reloadDiff(a, mem.fork()),
 		};
 	})();
 
-	// Mid-snapshot: the snapshot never lands (old snapshot + the whole log).
+	// Mid-base: the base dump never lands (old base dump + the whole log).
 	const midSnapshot = await (async () => {
-		const {mem, a, ctx} = await setUp({snapshotEvery: 7});
-		mem.crash = {at: 'snapshot'};
+		const {mem, a, ctx} = await setUp({compactEvery: 7});
+		mem.crash = {at: 'compact'};
 		await a.request({
 			method: 'eth_sendRawTransactionSync',
 			params: [await signedIncrement(a, ctx.counter!)],
@@ -538,9 +538,9 @@ async function runCrashChecks(
 		return {dead: mem.dead, diff: await reloadDiff(a, mem.fork())};
 	})();
 
-	// After the snapshot, before the truncation: covered records are skipped.
+	// After the base dump, before the truncation: covered records are skipped.
 	const beforeTruncate = await (async () => {
-		const {mem, a, ctx} = await setUp({snapshotEvery: 7});
+		const {mem, a, ctx} = await setUp({compactEvery: 7});
 		mem.crash = {at: 'truncate'};
 		await a.request({
 			method: 'eth_sendRawTransactionSync',
@@ -555,7 +555,7 @@ async function runCrashChecks(
 		};
 	})();
 
-	// A snapshot that REPLACES the chain (a revert) dies: the revert never
+	// A base dump that REPLACES the chain (a revert) dies: the revert never
 	// resolved, so the reload is the chain before it.
 	const replaceSnapshot = await (async () => {
 		const {mem, a, ctx} = await setUp();
@@ -565,14 +565,14 @@ async function runCrashChecks(
 			params: [await signedIncrement(a, ctx.counter!)],
 		});
 		const before = await fp(a);
-		mem.crash = {at: 'snapshot'};
+		mem.crash = {at: 'compact'};
 		const t = track(a.request({method: 'evm_revert', params: [id]}));
 		await sleep(50);
 		return {resolved: t.settled, diff: await reloadDiff(before, mem.fork())};
 	})();
 
 	// An append REJECTED (a full disk) with the tab alive: the request fails,
-	// the node goes on, and the next request (a read) writes a snapshot before
+	// the node goes on, and the next request (a read) writes a base dump before
 	// it resolves, so nothing the node serves is missing from storage.
 	const appendRejected = await (async () => {
 		const {mem, a, ctx} = await setUp();
@@ -619,7 +619,7 @@ async function runRefusalChecks(
 	node: NodeFactory,
 	refusal: (p: Promise<unknown>) => Promise<string>,
 ) {
-	const mem = new MemoryLog({snapshotEvery: 1_000_000});
+	const mem = new MemoryLog({compactEvery: 1_000_000});
 	const a = await node(mem);
 	await runScenario({node: a, wallet: walletFor(a)}, undefined, [
 		...SCENARIO.slice(0, 4),
@@ -678,7 +678,7 @@ async function runRefusalChecks(
 			f.records.splice(3, 1);
 		}),
 		noSnapshot: await tampered((f) => {
-			f.snapshot = null;
+			f.base = null;
 			f.covers = undefined;
 		}),
 		unknownCheat: await tampered((f) => {
@@ -689,7 +689,7 @@ async function runRefusalChecks(
 
 	// The state root, on a node that computes one.
 	{
-		const memRoot = new MemoryLog({snapshotEvery: 1_000_000});
+		const memRoot = new MemoryLog({compactEvery: 1_000_000});
 		const r = await node(memRoot, {computeStateRoot: true});
 		await runScenario(
 			{node: r, wallet: walletFor(r)},
@@ -840,7 +840,7 @@ async function runLegacyChecks(
 		return {withTail, wholeDiff};
 	})();
 
-	// Another chain id's snapshot: a fresh genesis, as the whole-dump path does.
+	// Another chain id's base: a fresh genesis, as the whole-dump path does.
 	const chainIdMismatch = await (async () => {
 		const mem = new MemoryLog();
 		const a = await node(mem);
@@ -855,7 +855,7 @@ async function runLegacyChecks(
 		await b.dispose();
 		return {
 			head,
-			snapshotChainId: mem.snapshot?.chainId,
+			snapshotChainId: mem.base?.chainId,
 			recordsLeft: mem.records.length,
 		};
 	})();
@@ -889,7 +889,7 @@ async function runLegacyChecks(
 /**
  * ONE REQUEST AT A TIME, WITH PERSISTENCE IN FLIGHT (ADR 0012): requests made
  * while an append is held wait for it, in order; requests made while a
- * snapshot is being WRITTEN do not wait for the write (it is off the request
+ * base dump is being WRITTEN do not wait for the write (it is off the request
  * path), and land after it in the log.
  */
 async function runConcurrencyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
@@ -937,20 +937,20 @@ async function runConcurrencyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
 	})();
 
 	const duringSnapshot = await (async () => {
-		const mem = new MemoryLog({snapshotEvery: 2});
+		const mem = new MemoryLog({compactEvery: 2});
 		const a = await node(mem);
 		let open!: () => void;
-		mem.snapshotGate = new Promise<void>((r) => (open = r));
+		mem.compactGate = new Promise<void>((r) => (open = r));
 		for (let i = 0; i < 2; i++)
 			await a.request({
 				method: 'eth_sendRawTransactionSync',
 				params: [await signedTransfer(i, 1n)],
 			});
-		// The policy's snapshot is now being written, and held.
+		// The policy's base dump is now being written, and held.
 		for (
 			let i = 0;
 			i < 100 &&
-			!mem.calls.some((c) => c.startsWith('snapshot ') && c !== 'snapshot 0');
+			!mem.calls.some((c) => c.startsWith('compact ') && c !== 'compact 0');
 			i++
 		)
 			await sleep(2);
@@ -975,13 +975,13 @@ async function runConcurrencyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
 	return {duringAppend, duringSnapshot};
 }
 
-/** THE SNAPSHOT POLICY: by count, deferred over cheats, when idle, and off after `dispose`. */
+/** THE BASE DUMP POLICY: by count, deferred over cheats, when idle, and off after `dispose`. */
 async function runPolicyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
-	const snapshots = (m: MemoryLog) =>
-		m.calls.filter((c) => c.startsWith('snapshot')).length;
+	const compactions = (m: MemoryLog) =>
+		m.calls.filter((c) => c.startsWith('compact')).length;
 
 	const byCount = await (async () => {
-		const mem = new MemoryLog({snapshotEvery: 3});
+		const mem = new MemoryLog({compactEvery: 3});
 		const a = await node(mem);
 		for (let i = 0; i < 10; i++)
 			await a.request({
@@ -990,23 +990,23 @@ async function runPolicyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
 			});
 		await sleep(20);
 		return {
-			snapshots: snapshots(mem),
+			compactions: compactions(mem),
 			recordsLeft: mem.records.length,
 			diff: await reloadDiff(a, mem.fork()),
 		};
 	})();
 
-	// With cheats since the head, a policy snapshot WAITS for the next block:
+	// With cheats since the head, a policy base dump WAITS for the next block:
 	// one taken between would fold the cheats into the head's history record.
 	const deferredOverCheats = await (async () => {
-		const mem = new MemoryLog({snapshotEvery: 2});
+		const mem = new MemoryLog({compactEvery: 2});
 		const a = await node(mem);
 		await a.request({
 			method: 'eth_sendRawTransactionSync',
 			params: [await signedTransfer(0, 1n)],
 		});
 		await sleep(20);
-		const start = snapshots(mem);
+		const start = compactions(mem);
 		for (let i = 0; i < 3; i++)
 			await a.request({
 				method: 'evm_setBalance',
@@ -1016,7 +1016,7 @@ async function runPolicyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
 				],
 			});
 		await sleep(20);
-		const afterCheats = snapshots(mem) - start;
+		const afterCheats = compactions(mem) - start;
 		await a.request({
 			method: 'eth_sendRawTransactionSync',
 			params: [await signedTransfer(1, 1n)],
@@ -1024,18 +1024,18 @@ async function runPolicyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
 		await sleep(20);
 		return {
 			afterCheats,
-			afterBlock: snapshots(mem) - start,
+			afterBlock: compactions(mem) - start,
 			diff: await reloadDiff(a, mem.fork()),
 		};
 	})();
 
 	const whenIdle = await (async () => {
 		const mem = new MemoryLog({
-			snapshotEvery: 1_000_000,
-			snapshotWhenIdle: {afterMs: 40, minRecords: 3},
+			compactEvery: 1_000_000,
+			compactWhenIdle: {afterMs: 40, minRecords: 3},
 		});
 		const a = await node(mem);
-		const start = snapshots(mem);
+		const start = compactions(mem);
 		let nonce = 0;
 		const send = async () =>
 			a.request({
@@ -1045,14 +1045,14 @@ async function runPolicyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
 		await send();
 		await send();
 		await sleep(150);
-		const belowMin = snapshots(mem) - start;
+		const belowMin = compactions(mem) - start;
 		await send();
 		await sleep(150);
-		const atMin = snapshots(mem) - start;
+		const atMin = compactions(mem) - start;
 		for (let i = 0; i < 3; i++) await send();
 		await a.dispose();
 		await sleep(150);
-		const afterDispose = snapshots(mem) - start - atMin;
+		const afterDispose = compactions(mem) - start - atMin;
 		return {
 			belowMin,
 			atMin,

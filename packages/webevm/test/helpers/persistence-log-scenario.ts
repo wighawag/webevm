@@ -450,47 +450,47 @@ const never = <T>() => new Promise<T>(() => {});
 /** Where the memory adapter is told to die, and how much of the call lands. */
 export type Crash =
 	| {at: 'append'; keep: number}
-	| {at: 'snapshot'}
+	| {at: 'compact'}
 	| {at: 'truncate'};
 
 /**
  * AN IN-MEMORY LOG ADAPTER, from the contract in `src/types.ts` alone, with
  * every failure a tab can have on demand:
  *   - `crash`: at the next call of that kind, apply only part of it (the first
- *     `keep` records of an append; nothing of a snapshot; the snapshot of a
- *     snapshot but not its truncation) and DIE: that call and every later one
+ *     `keep` records of an append; nothing of a base dump; the base dump of a
+ *     base dump but not its truncation) and DIE: that call and every later one
  *     never settle, as calls into a closed tab do;
  *   - `die()`: die now, between calls;
  *   - `failNextAppend`: reject the next append with nothing applied, as a full
  *     disk does, and keep working;
- *   - `appendGate` / `snapshotGate`: hold the next call of that kind until the
+ *   - `appendGate` / `compactGate`: hold the next call of that kind until the
  *     gate opens, to observe what the node does meanwhile.
  * The durable state is cloned in and out (`structuredClone`, as IndexedDB
  * clones), and `fork()` is a fresh adapter over a copy of it: what a new tab
  * would find.
  */
 export class MemoryLog implements LogPersistenceAdapter {
-	snapshot: SerializedState | null = null;
+	base: SerializedState | null = null;
 	covers: number | undefined;
 	records: PersistedLogRecord[] = [];
 	dead = false;
 	crash: Crash | undefined;
 	failNextAppend = false;
 	appendGate: Promise<void> | undefined;
-	snapshotGate: Promise<void> | undefined;
+	compactGate: Promise<void> | undefined;
 	/** Every call, in order, with what it carried. */
 	calls: string[] = [];
-	snapshotEvery?: number;
-	snapshotWhenIdle?: {afterMs: number; minRecords: number} | false;
+	compactEvery?: number;
+	compactWhenIdle?: {afterMs: number; minRecords: number} | false;
 
 	constructor(
 		policy: {
-			snapshotEvery?: number;
-			snapshotWhenIdle?: {afterMs: number; minRecords: number} | false;
+			compactEvery?: number;
+			compactWhenIdle?: {afterMs: number; minRecords: number} | false;
 		} = {},
 	) {
-		this.snapshotEvery = policy.snapshotEvery;
-		this.snapshotWhenIdle = policy.snapshotWhenIdle ?? false;
+		this.compactEvery = policy.compactEvery;
+		this.compactWhenIdle = policy.compactWhenIdle ?? false;
 	}
 
 	die(): void {
@@ -500,9 +500,9 @@ export class MemoryLog implements LogPersistenceAdapter {
 	async loadLog(): Promise<PersistedLog | null> {
 		if (this.dead) return never();
 		this.calls.push('load');
-		if (this.snapshot === null && this.records.length === 0) return null;
+		if (this.base === null && this.records.length === 0) return null;
 		return structuredClone({
-			snapshot: this.snapshot,
+			base: this.base,
 			...(this.covers === undefined ? {} : {covers: this.covers}),
 			records: this.records,
 		});
@@ -527,18 +527,18 @@ export class MemoryLog implements LogPersistenceAdapter {
 		this.records.push(...structuredClone(records as PersistedLogRecord[]));
 	}
 
-	async writeSnapshot(state: SerializedState, covers: number): Promise<void> {
+	async compactLog(state: SerializedState, covers: number): Promise<void> {
 		if (this.dead) return never();
-		this.calls.push(`snapshot ${covers}`);
-		const gate = this.snapshotGate;
-		this.snapshotGate = undefined;
+		this.calls.push(`compact ${covers}`);
+		const gate = this.compactGate;
+		this.compactGate = undefined;
 		if (gate) await gate;
 		if (this.dead) return never();
-		if (this.crash?.at === 'snapshot') {
+		if (this.crash?.at === 'compact') {
 			this.dead = true;
 			return never();
 		}
-		this.snapshot = structuredClone(state);
+		this.base = structuredClone(state);
 		this.covers = covers;
 		if (this.crash?.at === 'truncate') {
 			this.dead = true;
@@ -549,8 +549,8 @@ export class MemoryLog implements LogPersistenceAdapter {
 
 	/** A fresh adapter over a copy of what is durable: a new tab's view. */
 	fork(policy?: ConstructorParameters<typeof MemoryLog>[0]): MemoryLog {
-		const f = new MemoryLog(policy ?? {snapshotEvery: this.snapshotEvery});
-		f.snapshot = structuredClone(this.snapshot);
+		const f = new MemoryLog(policy ?? {compactEvery: this.compactEvery});
+		f.base = structuredClone(this.base);
 		f.covers = this.covers;
 		f.records = structuredClone(this.records);
 		return f;
@@ -559,7 +559,7 @@ export class MemoryLog implements LogPersistenceAdapter {
 	/** The durable state, for "nothing was written" comparisons. */
 	durable(): string {
 		return JSON.stringify(
-			{snapshot: this.snapshot, covers: this.covers, records: this.records},
+			{base: this.base, covers: this.covers, records: this.records},
 			bigintSafe,
 		);
 	}

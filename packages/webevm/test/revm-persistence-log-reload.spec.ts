@@ -32,10 +32,10 @@ test('the whole persistence-log scenario survives a real page reload (revm)', as
 	const write = w.results.write as any;
 	for (const run of [write.policy, write.long])
 		expect(run.engineId).toBe('revm-wasm');
-	// The default policy: the records since the last snapshot (the revert's).
+	// The default policy: the records since the last base dump (the revert's).
 	expect(write.policy.records).toBeGreaterThan(0);
 	expect(write.policy.covers).toBeGreaterThan(0);
-	// The long log: every record since the genesis snapshot.
+	// The long log: every record since the genesis base dump.
 	expect(write.long.covers).toBe(0);
 	expect(write.long.records).toBeGreaterThan(25);
 

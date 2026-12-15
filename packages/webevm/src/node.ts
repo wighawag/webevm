@@ -455,9 +455,9 @@ const LOGGED_CHEATS: ReadonlySet<string> = new Set([
 	'evm_setAccount',
 ]);
 
-/** Defaults of {@link LogPersistenceAdapter.snapshotEvery} and `snapshotWhenIdle`. */
-const DEFAULT_SNAPSHOT_EVERY = 256;
-const DEFAULT_SNAPSHOT_WHEN_IDLE = {afterMs: 1000, minRecords: 32};
+/** Defaults of {@link LogPersistenceAdapter.compactEvery} and `compactWhenIdle`. */
+const DEFAULT_COMPACT_EVERY = 256;
+const DEFAULT_COMPACT_WHEN_IDLE = {afterMs: 1000, minRecords: 32};
 
 /** An adapter that keeps a log: it has the three log methods. */
 function isLogAdapter(
@@ -467,7 +467,7 @@ function isLogAdapter(
 		adapter !== undefined &&
 		typeof (adapter as LogPersistenceAdapter).loadLog === 'function' &&
 		typeof (adapter as LogPersistenceAdapter).appendLog === 'function' &&
-		typeof (adapter as LogPersistenceAdapter).writeSnapshot === 'function'
+		typeof (adapter as LogPersistenceAdapter).compactLog === 'function'
 	);
 }
 
@@ -489,7 +489,7 @@ function refuseReplay(detail: string): Error {
 	return new Error(
 		`webevm: refusing to load the saved chain: ${detail}. ` +
 			`Replaying it would serve a different chain than the one saved, so the node does not start. ` +
-			`Nothing was written: the saved snapshot and log are as they were. Load them with the webevm version and options that wrote them, ` +
+			`Nothing was written: the saved base dump and log are as they were. Load them with the webevm version and options that wrote them, ` +
 			`or discard the saved chain (\`clear()\` on the IndexedDB adapter) to start a new one.`,
 	);
 }
@@ -964,7 +964,7 @@ export async function createNodeWithInternals(
 	/**
 	 * PERSISTENCE, in one of two shapes (ADR 0019). An adapter with the log
 	 * methods gets one RECORD per mined block and per state cheat, appended at
-	 * the end of the job that produced it, and a SNAPSHOT now and then
+	 * the end of the job that produced it, and a BASE DUMP now and then
 	 * ({@link flushLog}); one with only `load` / `save` gets the whole dump after
 	 * each block, as before ({@link persistIfNeeded}). Exactly one is set.
 	 */
@@ -979,27 +979,27 @@ export async function createNodeWithInternals(
 	const journal: PersistedLogRecord[] = [];
 	/** The `seq` of the last record produced (appended, or in {@link journal}). */
 	let logSeq = 0;
-	/** Records appended since the last snapshot was taken. */
-	let recordsSinceSnapshot = 0;
+	/** Records appended since the last compaction. */
+	let recordsSinceCompaction = 0;
 	/**
 	 * THE LOG ALONE CAN NO LONGER REPRODUCE THE STATE, so the next flush writes a
-	 * snapshot instead of appending: set by a `loadState` and an `evm_revert`
+	 * base dump instead of appending: set by a `loadState` and an `evm_revert`
 	 * (each replaces the chain), by a batch or a cheat that failed after it had
 	 * written state (a change no record describes), and by an append that failed
 	 * (a record that may be missing).
 	 */
-	let snapshotNeeded = false;
+	let compactionNeeded = false;
 	/**
-	 * No state cheat since the head was mined. A snapshot taken by the POLICY
+	 * No state cheat since the head was mined. A base dump taken by the POLICY
 	 * waits for this: a dump folds writes made since the head into the head's
-	 * history record (`dumpHistory`), so a snapshot taken between a cheat and the
+	 * history record (`dumpHistory`), so a base dump taken between a cheat and the
 	 * next block would make a reload answer reads below the head differently from
-	 * the node that never reloaded. A snapshot that REPLACES the chain cannot wait
+	 * the node that never reloaded. A base dump that REPLACES the chain cannot wait
 	 * and folds them, as a whole-dump save always did.
 	 */
 	let headIsBoundary = true;
-	/** The background snapshot write in flight, if any. */
-	let snapshotWrite: Promise<void> | undefined;
+	/** The background base dump write in flight, if any. */
+	let compactionWrite: Promise<void> | undefined;
 
 	/**
 	 * THE DERIVED TRIE (`computeStateRoot: true` only; `undefined`, and never created,
@@ -1541,7 +1541,7 @@ export async function createNodeWithInternals(
 
 		// Whether a transaction of this batch reached the engine, which may have
 		// committed state: a batch that fails after that leaves a change no record
-		// describes, and the persistence log must then snapshot (ADR 0019).
+		// describes, and the persistence log must then compact (ADR 0019).
 		let executed = false;
 		try {
 			for (const {tx, raw, sender} of txs) {
@@ -1646,7 +1646,7 @@ export async function createNodeWithInternals(
 				txIndex++;
 			}
 		} catch (e) {
-			if (executed && !replay) snapshotNeeded = true;
+			if (executed && !replay) compactionNeeded = true;
 			throw e;
 		}
 
@@ -4423,48 +4423,48 @@ export async function createNodeWithInternals(
 	}
 
 	/**
-	 * LOAD A LOGGED CHAIN, at construction (ADR 0019): the snapshot, then every
+	 * LOAD A LOGGED CHAIN, at construction (ADR 0019): the base dump, then every
 	 * record after the one it covers, each block rebuilt under the header fields
 	 * it RECORDED (so its hash comes out as it did) and checked against its three
 	 * witnesses. Anything that would make the replayed chain differ from the saved
 	 * one is REFUSED, failing `createNode`, and nothing is written: a record of an
-	 * unknown format, a gap in `seq`, records with no snapshot, a block whose
+	 * unknown format, a gap in `seq`, records with no base dump, a block whose
 	 * parent is not the head, a transaction the replay refuses, or a block whose
 	 * hash, receipts or state root come out different.
 	 *
-	 * A store holding nothing gets a snapshot of this node's genesis, so the base
+	 * A store holding nothing gets a base dump of this node's genesis, so the base
 	 * a log replays onto is always written down rather than rebuilt from options
-	 * that may have changed. One whose snapshot is UNTAGGED (written by `save()`
+	 * that may have changed. One whose base dump is UNTAGGED (written by `save()`
 	 * or by a webevm before the log) is loaded and re-written tagged, which drops
-	 * any record it holds: such a snapshot replaced whatever the log said. One
-	 * whose snapshot is another chain's (`chainId`) is replaced by this genesis, as
+	 * any record it holds: such a base dump replaced whatever the log said. One
+	 * whose base dump is another chain's (`chainId`) is replaced by this genesis, as
 	 * the whole-dump path does on its first save.
 	 */
 	async function restoreFromLog(adapter: LogPersistenceAdapter): Promise<void> {
 		const saved = await adapter.loadLog();
 		const records = saved?.records ?? [];
 		const lastSeq = records.reduce((m, r) => Math.max(m, r.seq ?? 0), 0);
-		if (saved === null || saved.snapshot === null) {
+		if (saved === null || saved.base === null) {
 			if (records.length > 0)
 				throw refuseReplay(
-					`the store holds ${records.length} log record(s) and no snapshot to replay them onto`,
+					`the store holds ${records.length} log record(s) and no base dump to replay them onto`,
 				);
-			await adapter.writeSnapshot(await dumpState(), 0);
+			await adapter.compactLog(await dumpState(), 0);
 			return;
 		}
-		if (saved.snapshot.chainId !== chainId) {
+		if (saved.base.chainId !== chainId) {
 			logSeq = lastSeq;
-			await adapter.writeSnapshot(await dumpState(), logSeq);
+			await adapter.compactLog(await dumpState(), logSeq);
 			return;
 		}
-		// The snapshot IS the state: what this node built at genesis from its own
+		// The base dump IS the state: what this node built at genesis from its own
 		// options goes first, so an account the saved chain never had cannot
 		// survive into it (a load alone writes over and removes nothing).
 		sm.clearState();
-		await loadState(saved.snapshot);
+		await loadState(saved.base);
 		if (saved.covers === undefined) {
 			logSeq = lastSeq;
-			await adapter.writeSnapshot(await dumpState(), logSeq);
+			await adapter.compactLog(await dumpState(), logSeq);
 			return;
 		}
 		logSeq = saved.covers;
@@ -4497,7 +4497,7 @@ export async function createNodeWithInternals(
 					`record ${(r as PersistedLogRecord).seq} is of unknown kind ${JSON.stringify((r as {kind?: unknown}).kind)}`,
 				);
 			logSeq = r.seq;
-			recordsSinceSnapshot++;
+			recordsSinceCompaction++;
 		}
 	}
 
@@ -4545,16 +4545,16 @@ export async function createNodeWithInternals(
 	 * END A JOB'S PERSISTENCE (log adapters only): append the records the job
 	 * produced, in one call the job's own request awaits, so the request resolves
 	 * only once its blocks are durable, exactly as the whole-dump `save` made it.
-	 * When the log alone can no longer reproduce the state ({@link snapshotNeeded})
-	 * a snapshot is written instead, and awaited too, since it IS the durable copy
-	 * of what the job did. Then the snapshot policy: past `snapshotEvery` records,
+	 * When the log alone can no longer reproduce the state ({@link compactionNeeded})
+	 * a base dump is written instead, and awaited too, since it IS the durable copy
+	 * of what the job did. Then the compaction policy: past `compactEvery` records,
 	 * one is queued as a job of its own; otherwise the idle timer is re-armed.
 	 */
 	async function flushLog(): Promise<void> {
 		if (logAdapter === undefined) return;
-		if (snapshotNeeded) {
+		if (compactionNeeded) {
 			await (
-				await takeLogSnapshot()
+				await compactNow()
 			).written;
 			return;
 		}
@@ -4564,105 +4564,105 @@ export async function createNodeWithInternals(
 			await logAdapter.appendLog(batch);
 		} catch (e) {
 			// The batch may not be durable, and the next one must not leave a gap:
-			// the next flush writes a snapshot covering all of it.
-			snapshotNeeded = true;
-			armIdleSnapshot();
+			// the next flush writes a base dump covering all of it.
+			compactionNeeded = true;
+			armIdleCompaction();
 			throw e;
 		}
-		recordsSinceSnapshot += batch.length;
-		if (recordsSinceSnapshot >= snapshotEvery)
-			void serialise(() => snapshotIfDue(snapshotEvery)).catch(
-				reportSnapshotFailure,
+		recordsSinceCompaction += batch.length;
+		if (recordsSinceCompaction >= compactEvery)
+			void serialise(() => compactIfDue(compactEvery)).catch(
+				reportCompactionFailure,
 			);
-		else armIdleSnapshot();
+		else armIdleCompaction();
 	}
 
-	const snapshotEvery =
-		logAdapter?.snapshotEvery !== undefined &&
-		Number.isSafeInteger(logAdapter.snapshotEvery) &&
-		logAdapter.snapshotEvery > 0
-			? logAdapter.snapshotEvery
-			: DEFAULT_SNAPSHOT_EVERY;
-	const snapshotWhenIdle =
-		logAdapter?.snapshotWhenIdle === false
+	const compactEvery =
+		logAdapter?.compactEvery !== undefined &&
+		Number.isSafeInteger(logAdapter.compactEvery) &&
+		logAdapter.compactEvery > 0
+			? logAdapter.compactEvery
+			: DEFAULT_COMPACT_EVERY;
+	const compactWhenIdle =
+		logAdapter?.compactWhenIdle === false
 			? undefined
-			: (logAdapter?.snapshotWhenIdle ?? DEFAULT_SNAPSHOT_WHEN_IDLE);
+			: (logAdapter?.compactWhenIdle ?? DEFAULT_COMPACT_WHEN_IDLE);
 	let idleTimer: ReturnType<typeof setTimeout> | undefined;
 	let disposed = false;
 
-	function armIdleSnapshot(): void {
-		if (snapshotWhenIdle === undefined || disposed) return;
+	function armIdleCompaction(): void {
+		if (compactWhenIdle === undefined || disposed) return;
 		if (idleTimer !== undefined) clearTimeout(idleTimer);
 		idleTimer = setTimeout(() => {
 			idleTimer = undefined;
 			void serialise(() =>
-				snapshotIfDue(Math.max(1, snapshotWhenIdle.minRecords)),
-			).catch(reportSnapshotFailure);
-		}, snapshotWhenIdle.afterMs);
+				compactIfDue(Math.max(1, compactWhenIdle.minRecords)),
+			).catch(reportCompactionFailure);
+		}, compactWhenIdle.afterMs);
 	}
 
-	function reportSnapshotFailure(e: unknown): void {
+	function reportCompactionFailure(e: unknown): void {
 		console.error(
-			'webevm: a persistence write failed outside the request that caused it. The snapshot and the records written before it are intact, and the next snapshot will try again.',
+			'webevm: a persistence write failed outside the request that caused it. The base dump and the records written before it are intact, and the next compaction will try again.',
 			e,
 		);
 	}
 
 	/**
-	 * A POLICY SNAPSHOT, as a job of its own: taken when `min` records wait, the
-	 * head is a boundary ({@link headIsBoundary}) and no snapshot is being
+	 * A POLICY COMPACTION, as a job of its own: taken when `min` records wait, the
+	 * head is a boundary ({@link headIsBoundary}) and no base dump is being
 	 * written. The node is held only while the dump is built; the write goes on
 	 * in the background, and the requests behind it run meanwhile.
 	 */
-	async function snapshotIfDue(min: number): Promise<void> {
+	async function compactIfDue(min: number): Promise<void> {
 		if (logAdapter === undefined) return;
-		if (snapshotNeeded) {
+		if (compactionNeeded) {
 			await (
-				await takeLogSnapshot()
+				await compactNow()
 			).written;
 			return;
 		}
-		if (recordsSinceSnapshot < min || !headIsBoundary) return;
-		if (snapshotWrite !== undefined) return;
-		const {written} = await takeLogSnapshot();
-		written.catch(reportSnapshotFailure);
+		if (recordsSinceCompaction < min || !headIsBoundary) return;
+		if (compactionWrite !== undefined) return;
+		const {written} = await compactNow();
+		written.catch(reportCompactionFailure);
 	}
 
 	/**
-	 * DUMP NOW and start writing it as the snapshot covering every record so far.
-	 * Returns once the dump is taken; `written` settles with the write. Snapshots
+	 * DUMP NOW and start writing it as the base dump covering every record so far.
+	 * Returns once the dump is taken; `written` settles with the write. Base dumps
 	 * are written one after another, never two at once. A write that fails puts
 	 * back what it was to clear: the count of records waiting, and the need for a
-	 * snapshot if there was one.
+	 * base dump if there was one.
 	 */
-	async function takeLogSnapshot(): Promise<{written: Promise<void>}> {
+	async function compactNow(): Promise<{written: Promise<void>}> {
 		const adapter = logAdapter!;
 		const covers = logSeq;
-		const needed = snapshotNeeded;
-		const waiting = recordsSinceSnapshot;
+		const needed = compactionNeeded;
+		const waiting = recordsSinceCompaction;
 		// Everything the journal holds is in this dump.
 		journal.length = 0;
 		const state = await dumpState();
-		snapshotNeeded = false;
-		recordsSinceSnapshot = 0;
+		compactionNeeded = false;
+		recordsSinceCompaction = 0;
 		if (idleTimer !== undefined) clearTimeout(idleTimer);
 		idleTimer = undefined;
-		const previous = snapshotWrite;
+		const previous = compactionWrite;
 		const written = (async () => {
 			if (previous !== undefined) await previous.catch(swallow);
-			await adapter.writeSnapshot(state, covers);
+			await adapter.compactLog(state, covers);
 		})();
 		const tracked: Promise<void> = written.then(
 			() => {
-				if (snapshotWrite === tracked) snapshotWrite = undefined;
+				if (compactionWrite === tracked) compactionWrite = undefined;
 			},
 			() => {
-				if (snapshotWrite === tracked) snapshotWrite = undefined;
-				if (needed) snapshotNeeded = true;
-				recordsSinceSnapshot += waiting;
+				if (compactionWrite === tracked) compactionWrite = undefined;
+				if (needed) compactionNeeded = true;
+				recordsSinceCompaction += waiting;
 			},
 		);
-		snapshotWrite = tracked;
+		compactionWrite = tracked;
 		return {written};
 	}
 
@@ -4677,7 +4677,7 @@ export async function createNodeWithInternals(
 		try {
 			out = await job();
 		} catch (e) {
-			await flushLog().catch(reportSnapshotFailure);
+			await flushLog().catch(reportCompactionFailure);
 			throw e;
 		}
 		await flushLog();
@@ -4758,7 +4758,7 @@ export async function createNodeWithInternals(
 	 * A REQUEST ON A LOG ADAPTER: a state cheat becomes a record (its parameters
 	 * cloned BEFORE it runs, so a parameter that cannot be stored refuses the
 	 * cheat rather than leaving a change no record describes), and a revert that
-	 * replaced the chain asks for a snapshot. Blocks record themselves where they
+	 * replaced the chain asks for a base dump. Blocks record themselves where they
 	 * are mined (`executeAndMine`), whichever request mined them.
 	 */
 	async function loggingRequest(args: RequestArguments): Promise<unknown> {
@@ -4780,7 +4780,7 @@ export async function createNodeWithInternals(
 		} catch (e) {
 			// Every state cheat validates before it writes, except `evm_setAccount`,
 			// which can fail on its code or storage after the account is written.
-			if (args.method === 'evm_setAccount') snapshotNeeded = true;
+			if (args.method === 'evm_setAccount') compactionNeeded = true;
 			throw e;
 		}
 		if (cheat) {
@@ -4797,11 +4797,11 @@ export async function createNodeWithInternals(
 			(args.method === 'evm_revert' || args.method === 'anvil_revert') &&
 			out === true
 		)
-			snapshotNeeded = true;
+			compactionNeeded = true;
 		return out;
 	}
 
-	/** `node.loadState` on a log adapter: the loaded chain becomes the snapshot. */
+	/** `node.loadState` on a log adapter: the loaded chain becomes the base dump. */
 	async function loadStateAndPersist(state: SerializedState): Promise<void> {
 		if (logAdapter === undefined) return loadState(state);
 		return logged(async () => {
@@ -4809,7 +4809,7 @@ export async function createNodeWithInternals(
 				await loadState(state);
 			} finally {
 				// Even a load that failed part way may have written state.
-				snapshotNeeded = true;
+				compactionNeeded = true;
 				headIsBoundary = true;
 			}
 		});
@@ -4817,7 +4817,7 @@ export async function createNodeWithInternals(
 
 	// The idle timer may only fire once the node is built (see the interval
 	// timer above for why): a log replayed at construction arms it here.
-	if (recordsSinceSnapshot > 0) armIdleSnapshot();
+	if (recordsSinceCompaction > 0) armIdleCompaction();
 
 	// THE PUBLIC SURFACE, AND THE ONLY PLACE THE LOCK IS TAKEN. Everything above
 	// this line calls the node's internals DIRECTLY and never through here, which is

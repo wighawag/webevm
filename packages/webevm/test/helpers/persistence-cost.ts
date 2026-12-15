@@ -10,7 +10,7 @@
  *
  * Reported at each checkpoint: the latency of `eth_sendRawTransactionSync`
  * (median of the last 20 sends) for each mode, the log's own `appendLog` time,
- * the whole-dump `save` time, what a snapshot costs (the dump and its write),
+ * the whole-dump `save` time, what a base dump costs (the dump and its write),
  * the dump's size; and what a RELOAD costs against the length of the log it
  * replays, over the same final chain.
  */
@@ -116,25 +116,27 @@ export async function runPersistenceCost(p: PersistenceCostParams) {
 	const logDb = `${p.db}-log`;
 	const idb = createIndexedDBPersistence({
 		db: logDb,
-		snapshotEvery: 1_000_000_000,
-		snapshotWhenIdle: false,
+		compactEvery: 1_000_000_000,
+		compactWhenIdle: false,
 	});
 	await idb.clear();
 	const appendTimes: number[] = [];
 	const timedLog: LogPersistenceAdapter = {
-		snapshotEvery: idb.snapshotEvery,
-		snapshotWhenIdle: idb.snapshotWhenIdle,
+		compactEvery: idb.compactEvery,
+		compactWhenIdle: idb.compactWhenIdle,
 		loadLog: () => idb.loadLog(),
-		writeSnapshot: (s, c) => idb.writeSnapshot(s, c),
+		compactLog: (s, c) => idb.compactLog(s, c),
 		async appendLog(records) {
 			const t0 = performance.now();
 			await idb.appendLog(records);
 			appendTimes.push(performance.now() - t0);
 		},
 	};
-	const snapshotRows: Record<string, number>[] = [];
+	const compactionRows: Record<string, number>[] = [];
 	const appendAt: Record<number, number> = {};
-	const tails = [0, 32, 128, 256, 1000].filter((l) => l < p.blocks);
+	const tails = [0, 32, 128, 256, p.blocks].filter(
+		(l, i, a) => l <= p.blocks && a.indexOf(l) === i,
+	);
 	const logNode = await createNode(await options(timedLog));
 	const logLatency = await drive(logNode, async (blocks) => {
 		appendAt[blocks] = round(median(appendTimes.slice(-20)));
@@ -142,9 +144,9 @@ export async function runPersistenceCost(p: PersistenceCostParams) {
 		const dump = await logNode.dumpState();
 		const t1 = performance.now();
 		const scratch = createIndexedDBPersistence({
-			db: `${p.db}-snapshot-probe`,
+			db: `${p.db}-base dump-probe`,
 		});
-		await scratch.writeSnapshot(dump, blocks);
+		await scratch.compactLog(dump, blocks);
 		const t2 = performance.now();
 		const legacy = createIndexedDBPersistence({
 			db: `${p.db}-whole-probe`,
@@ -152,11 +154,11 @@ export async function runPersistenceCost(p: PersistenceCostParams) {
 		});
 		await legacy.save(dump);
 		const t3 = performance.now();
-		snapshotRows.push({
+		compactionRows.push({
 			blocks,
 			dumpBytes: JSON.stringify(dump).length,
 			dumpMs: round(t1 - t0),
-			snapshotWriteMs: round(t2 - t1),
+			compactionWriteMs: round(t2 - t1),
 			wholeSaveMs: round(t3 - t2),
 		});
 	});
@@ -178,34 +180,34 @@ export async function runPersistenceCost(p: PersistenceCostParams) {
 	// ---- reload against the log's length ----
 	// Each store is built from the LOG node's own records (its genesis carries
 	// that node's wall-clock timestamp, so no other node's dump would do): a
-	// snapshot that is the replay of the log up to `blocks - L`, then the last
+	// base dump that is the replay of the log up to `blocks - L`, then the last
 	// L records.
 	const reloads: Record<string, number>[] = [];
 	for (const tail of tails) {
 		const db = `${p.db}-reload-${tail}`;
-		const store = createIndexedDBPersistence({db, snapshotWhenIdle: false});
+		const store = createIndexedDBPersistence({db, compactWhenIdle: false});
 		await store.clear();
 		const coversSeq = p.blocks + 1 - tail; // deploy is seq 1, block k is seq k + 1
-		// The snapshot: a node over the log node's genesis snapshot, replaying the
+		// The base: a node over the log node's genesis base dump, replaying the
 		// records up to `coversSeq`, then dumped.
 		const builder = await createNode(
 			await options({
-				snapshotWhenIdle: false,
+				compactWhenIdle: false,
 				loadLog: async () => ({
-					snapshot: fullLog.snapshot,
+					base: fullLog.base,
 					covers: 0,
 					records: fullLog.records.filter((r) => r.seq <= coversSeq),
 				}),
 				appendLog: async () => {},
-				writeSnapshot: async () => {},
+				compactLog: async () => {},
 			}),
 		);
-		await store.writeSnapshot(await builder.dumpState(), coversSeq);
+		await store.compactLog(await builder.dumpState(), coversSeq);
 		await builder.dispose();
 		await store.appendLog(fullLog.records.filter((r) => r.seq > coversSeq));
 		const t0 = performance.now();
 		const reloaded = await createNode(
-			await options(createIndexedDBPersistence({db, snapshotWhenIdle: false})),
+			await options(createIndexedDBPersistence({db, compactWhenIdle: false})),
 		);
 		const ms = performance.now() - t0;
 		const head = await reloaded.request({
@@ -221,7 +223,7 @@ export async function runPersistenceCost(p: PersistenceCostParams) {
 		checkpoints,
 		latency: {none: noneLatency, log: logLatency, wholeDump: wholeLatency},
 		appendMs: appendAt,
-		snapshots: snapshotRows,
+		compactions: compactionRows,
 		reloads,
 	};
 }
