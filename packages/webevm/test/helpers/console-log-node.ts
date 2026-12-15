@@ -29,6 +29,7 @@
  */
 import {createNode} from '../../src/node.js';
 import {createMemoryPersistence} from '../../src/persistence.js';
+import {MemoryLog} from './persistence-log-scenario.js';
 import {createWorkerNode} from '../../src/worker-client.js';
 import {consoleLog, type ConsoleLogEntry} from '../../src/console-log.js';
 import type {
@@ -592,8 +593,16 @@ async function lyingEngine() {
 
 /** 7. no entry is replayed by `loadState` or by a persistence reload. */
 async function reload() {
+	// The source persists through a LOG too (ADR 0019), whose reload REPLAYS
+	// the logging transaction: a replay re-executes, and must still deliver
+	// nothing, since the entry was delivered when the block was mined.
+	const log = new MemoryLog();
+	const sourceSunk: string[] = [];
 	const source = await createNode(
-		await nodeOptions({consoleLog: consoleLog({onLog: () => {}})}),
+		await nodeOptions({
+			persistence: log,
+			consoleLog: consoleLog({onLog: (e) => sourceSunk.push(e.message)}),
+		}),
 	);
 	const c = client(source);
 	const {address} = await c.deploy();
@@ -628,7 +637,24 @@ async function reload() {
 		params: [],
 	});
 	await reloaded.dispose();
+
+	const replayedSunk: string[] = [];
+	const replayed = await createNode(
+		await nodeOptions({
+			persistence: log.fork(),
+			consoleLog: consoleLog({onLog: (e) => replayedSunk.push(e.message)}),
+		}),
+	);
+	const replayedBlock = await replayed.request({
+		method: 'eth_blockNumber',
+		params: [],
+	});
+	await replayed.dispose();
 	return {
+		sourceEntries: sourceSunk.length,
+		replayedRecords: log.records.length,
+		replayedBlock,
+		replayedEntries: replayedSunk.length,
 		dumpBlocks: dump.blocks.length,
 		loadedBlock,
 		loadedEntries: loadedSunk.length + loadedGot.length,

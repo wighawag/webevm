@@ -141,6 +141,18 @@
  *                            through ./cut-revm.ts)
  *   - 'snapshot-cost'      : what a snapshot and a revert cost at a few state
  *                            sizes (the README's numbers)
+ *   - 'persistence-log'    : the persistence log (ADR 0019): a reload after
+ *                            every kind of record, crashes at every point,
+ *                            refusals, what existed before, concurrency and
+ *                            the snapshot policy. ENGINE-PARAMETERISED (revm
+ *                            through ./cut-revm.ts)
+ *   - 'persistence-log-reload': the whole scenario across a REAL page reload.
+ *                            ENGINE-PARAMETERISED
+ *   - 'persistence-log-worker': the persistence log through a worker-hosted
+ *                            node and a consumer's own worker module
+ *   - 'persistence-cost'   : what saving costs per block, log against whole
+ *                            dump, and what a reload costs against the log's
+ *                            length. ENGINE-PARAMETERISED
  *
  * The cross-backend PERFORMANCE benchmark (vs raw @ethereumjs/* and tevm) lives in
  * the separate `webevm-benchmarks` package, so this library package's
@@ -210,6 +222,13 @@ import {runStorageCollisionChecks} from './storage-collision.js';
 import {runGenesisCheatsPerf} from './genesis-cheats-perf.js';
 import {runStateRoundTrip} from './state-roundtrip.js';
 import {persistWrite, persistRead} from './persistence-reload.js';
+import {runPersistenceLogChecks} from './persistence-log.js';
+import {
+	persistenceLogWriteBoth,
+	persistenceLogReadBoth,
+} from './persistence-log-reload.js';
+import {runPersistenceCost} from './persistence-cost.js';
+import {runPersistenceLogWorkerChecks} from './persistence-log-worker-check.js';
 
 const cut: CodeUnderTest = {
 	name: 'webevm',
@@ -414,6 +433,49 @@ const cut: CodeUnderTest = {
 		if (ctx.params.mode === 'trusted-sender') {
 			try {
 				results.trustedSender = await runTrustedSenderChecks();
+			} catch (e) {
+				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));
+			}
+			return {results, timings, errors, env: captureEnv()};
+		}
+
+		if (ctx.params.mode === 'persistence-log') {
+			try {
+				results.persistenceLog = await runPersistenceLogChecks({
+					db: 'persistence-log-default',
+				});
+			} catch (e) {
+				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));
+			}
+			return {results, timings, errors, env: captureEnv()};
+		}
+		if (ctx.params.mode === 'persistence-log-reload') {
+			try {
+				const db = 'persistence-log-reload-default';
+				if (ctx.phase === 'write')
+					results.write = await persistenceLogWriteBoth(db);
+				else results.read = await persistenceLogReadBoth(db);
+			} catch (e) {
+				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));
+			}
+			return {results, timings, errors, env: captureEnv()};
+		}
+		if (ctx.params.mode === 'persistence-log-worker') {
+			try {
+				results.persistenceLogWorker = await runPersistenceLogWorkerChecks(
+					String(ctx.params.workerUrl),
+				);
+			} catch (e) {
+				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));
+			}
+			return {results, timings, errors, env: captureEnv()};
+		}
+		if (ctx.params.mode === 'persistence-cost') {
+			try {
+				results.persistenceCost = await runPersistenceCost({
+					db: 'persistence-cost-default',
+					blocks: Number(ctx.params.blocks ?? 400),
+				});
 			} catch (e) {
 				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));
 			}

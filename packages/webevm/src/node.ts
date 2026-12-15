@@ -101,6 +101,11 @@ import {
 import {RLP} from '@ethereumjs/rlp';
 import {
 	RpcError,
+	PERSISTED_LOG_FORMAT,
+	type LogPersistenceAdapter,
+	type PersistedBlockRecord,
+	type PersistedLogRecord,
+	type PersistenceAdapter,
 	type NodeHardfork,
 	type NodeOptions,
 	type ReadCallResult,
@@ -425,6 +430,69 @@ interface StoredBlock {
  * been delivered to whoever awaited that request.
  */
 function swallow(): void {}
+
+/**
+ * THE STATE CHEATS, under every name the node answers them by: the methods that
+ * change state OUTSIDE a block, and so the ones a persistence log records as a
+ * record of their own (ADR 0019). The time cheats are not here, on purpose: they
+ * move the clock, which is node state rather than chain state (ADR 0016), and
+ * the one thing of theirs the chain keeps, each block's timestamp, is in that
+ * block's own record.
+ */
+const LOGGED_CHEATS: ReadonlySet<string> = new Set([
+	'evm_setBalance',
+	'hardhat_setBalance',
+	'anvil_setBalance',
+	'evm_setNonce',
+	'hardhat_setNonce',
+	'anvil_setNonce',
+	'evm_setCode',
+	'hardhat_setCode',
+	'anvil_setCode',
+	'evm_setStorageAt',
+	'hardhat_setStorageAt',
+	'anvil_setStorageAt',
+	'evm_setAccount',
+]);
+
+/** Defaults of {@link LogPersistenceAdapter.snapshotEvery} and `snapshotWhenIdle`. */
+const DEFAULT_SNAPSHOT_EVERY = 256;
+const DEFAULT_SNAPSHOT_WHEN_IDLE = {afterMs: 1000, minRecords: 32};
+
+/** An adapter that keeps a log: it has the three log methods. */
+function isLogAdapter(
+	adapter: PersistenceAdapter | LogPersistenceAdapter | undefined,
+): adapter is LogPersistenceAdapter {
+	return (
+		adapter !== undefined &&
+		typeof (adapter as LogPersistenceAdapter).loadLog === 'function' &&
+		typeof (adapter as LogPersistenceAdapter).appendLog === 'function' &&
+		typeof (adapter as LogPersistenceAdapter).writeSnapshot === 'function'
+	);
+}
+
+/**
+ * The witness of a block's EXECUTION in its log record: keccak256 of its
+ * receipts as the node serialises them, in order. The block hash does not
+ * witness execution here (a header built before its transactions run carries
+ * no receipts root and, without `computeStateRoot`, no state root), so a replay
+ * that charged different gas, or emitted different logs, would keep the hash.
+ */
+function outcomeDigest(receiptsOfBlock: readonly unknown[]): string {
+	return hex(
+		keccak_256(new TextEncoder().encode(JSON.stringify(receiptsOfBlock))),
+	);
+}
+
+/** The refusal a log that cannot be replayed exactly gets (ADR 0019). */
+function refuseReplay(detail: string): Error {
+	return new Error(
+		`webevm: refusing to load the saved chain: ${detail}. ` +
+			`Replaying it would serve a different chain than the one saved, so the node does not start. ` +
+			`Nothing was written: the saved snapshot and log are as they were. Load them with the webevm version and options that wrote them, ` +
+			`or discard the saved chain (\`clear()\` on the IndexedDB adapter) to start a new one.`,
+	);
+}
 
 /**
  * ONE ACCOUNT'S WORTH OF STATE TO WRITE into the checkpoint a pure read opens
@@ -892,6 +960,46 @@ export async function createNodeWithInternals(
 		tail = run.then(swallow, swallow);
 		return run;
 	}
+
+	/**
+	 * PERSISTENCE, in one of two shapes (ADR 0019). An adapter with the log
+	 * methods gets one RECORD per mined block and per state cheat, appended at
+	 * the end of the job that produced it, and a SNAPSHOT now and then
+	 * ({@link flushLog}); one with only `load` / `save` gets the whole dump after
+	 * each block, as before ({@link persistIfNeeded}). Exactly one is set.
+	 */
+	const logAdapter = isLogAdapter(options.persistence)
+		? options.persistence
+		: undefined;
+	const dumpAdapter: PersistenceAdapter | undefined =
+		logAdapter === undefined
+			? (options.persistence as PersistenceAdapter | undefined)
+			: undefined;
+	/** Records produced by the job running now, appended when it ends. */
+	const journal: PersistedLogRecord[] = [];
+	/** The `seq` of the last record produced (appended, or in {@link journal}). */
+	let logSeq = 0;
+	/** Records appended since the last snapshot was taken. */
+	let recordsSinceSnapshot = 0;
+	/**
+	 * THE LOG ALONE CAN NO LONGER REPRODUCE THE STATE, so the next flush writes a
+	 * snapshot instead of appending: set by a `loadState` and an `evm_revert`
+	 * (each replaces the chain), by a batch or a cheat that failed after it had
+	 * written state (a change no record describes), and by an append that failed
+	 * (a record that may be missing).
+	 */
+	let snapshotNeeded = false;
+	/**
+	 * No state cheat since the head was mined. A snapshot taken by the POLICY
+	 * waits for this: a dump folds writes made since the head into the head's
+	 * history record (`dumpHistory`), so a snapshot taken between a cheat and the
+	 * next block would make a reload answer reads below the head differently from
+	 * the node that never reloaded. A snapshot that REPLACES the chain cannot wait
+	 * and folds them, as a whole-dump save always did.
+	 */
+	let headIsBoundary = true;
+	/** The background snapshot write in flight, if any. */
+	let snapshotWrite: Promise<void> | undefined;
 
 	/**
 	 * THE DERIVED TRIE (`computeStateRoot: true` only; `undefined`, and never created,
@@ -1367,33 +1475,50 @@ export async function createNodeWithInternals(
 		parentHash = block.hash();
 	}
 
+	/**
+	 * Mine `txs` into a block. With `replay` (a block record of the persistence
+	 * log, ADR 0019) the block is REBUILT rather than mined: its header fields are
+	 * the record's rather than the clock's and the options', and it delivers no
+	 * console-log entry, emits no head and writes no record, since it is a block
+	 * the chain already had.
+	 */
 	async function executeAndMine(
 		txs: SubmittedTx[],
+		replay?: PersistedBlockRecord,
 	): Promise<{blockNumber: number; blockHash: string; txHashes: string[]}> {
-		const number = blockEnv?.number ?? BigInt(latestNumber + 1);
-		const blockBaseFee = blockEnv?.baseFeePerGas ?? baseFeePerGas;
+		const number = replay
+			? BigInt(replay.number)
+			: (blockEnv?.number ?? BigInt(latestNumber + 1));
+		const blockBaseFee = replay
+			? BigInt(replay.baseFeePerGas)
+			: (blockEnv?.baseFeePerGas ?? baseFeePerGas);
 		// THE NODE'S CLOCK (above): unchanged from the wall clock or
 		// `blockEnv.timestamp` until a time cheat is issued. A next timestamp is
 		// spent only once the block is stored, so a refused transaction leaves it
-		// for the block that does get mined.
-		const timestamp = plannedTimestamp();
-		const spendsNextTimestamp = nextTimestamp !== undefined;
+		// for the block that does get mined. A replayed block carries the timestamp
+		// it was mined with, so its hash comes out as it did then.
+		const timestamp = replay ? BigInt(replay.timestamp) : plannedTimestamp();
+		const spendsNextTimestamp = !replay && nextTimestamp !== undefined;
 		const block = createBlock(
 			{
 				header: {
 					number,
-					gasLimit: minedBlockGasLimit,
+					gasLimit: replay ? BigInt(replay.gasLimit) : minedBlockGasLimit,
 					baseFeePerGas: blockBaseFee,
 					parentHash,
 					timestamp,
-					...(blockEnv?.coinbase
-						? {coinbase: createAddressFromString(blockEnv.coinbase)}
-						: {}),
+					...(replay
+						? {coinbase: createAddressFromString(replay.coinbase)}
+						: blockEnv?.coinbase
+							? {coinbase: createAddressFromString(blockEnv.coinbase)}
+							: {}),
 					// post-Merge: difficulty must be 0; prevRandao lives in mixHash.
 					difficulty: 0n,
-					...(blockEnv?.prevRandao
-						? {mixHash: hexToBytes(blockEnv.prevRandao)}
-						: {}),
+					...(replay
+						? {mixHash: hexToBytes(replay.mixHash)}
+						: blockEnv?.prevRandao
+							? {mixHash: hexToBytes(blockEnv.prevRandao)}
+							: {}),
 				},
 			},
 			{common},
@@ -1414,105 +1539,115 @@ export async function createNodeWithInternals(
 			txIndex: number;
 		}[] = [];
 
-		for (const {tx, raw, sender} of txs) {
-			// THE MINING PATH GOES THROUGH THE ENGINE. What comes back is the neutral
-			// `TransactionResult` — everything a receipt needs from an EVM and nothing
-			// else — so every line below is the NODE's own half: the block it landed in,
-			// the running `cumulativeGasUsed`, log positions, and the receipt itself.
-			// THE SENDER IS PASSED, NOT LEFT TO BE FOUND. It is the node's own value
-			// (recovered, or claimed in `senderMode:'trusted'`), and the receipt's `from`
-			// below is the SAME value — so "who the engine executed as" and "who the
-			// receipt names" cannot drift apart by engine.
-			//
-			// ...AND WHETHER IT MAY SEND IT AT ALL IS ANSWERED FIRST, HERE, against the
-			// state this transaction is about to run on and in the node's own words, so
-			// that a replayed, unaffordable or unreachable-nonce transaction is refused
-			// identically on every engine instead of in whichever vocabulary the
-			// installed one happens to speak. Nothing has been committed for this
-			// transaction when it throws: no receipt is built, no log is recorded, and
-			// the block below is never stored.
-			await refuseIfSenderCannotSend(tx, sender);
-			const res = await engine.transact({
-				tx,
-				sender,
-				block,
-				...(consoleAddress === undefined
-					? {}
-					: {recordCallsTo: consoleAddress}),
-			});
-			cumulativeGasUsed += res.gasUsed;
-			const h = txHashOf(tx);
-			if (consoleAddress !== undefined)
-				consoleCalls.push({
-					calls: recordedCallsOf(res, `transaction ${h}`),
-					txHash: h,
-					txIndex,
+		// Whether a transaction of this batch reached the engine, which may have
+		// committed state: a batch that fails after that leaves a change no record
+		// describes, and the persistence log must then snapshot (ADR 0019).
+		let executed = false;
+		try {
+			for (const {tx, raw, sender} of txs) {
+				// THE MINING PATH GOES THROUGH THE ENGINE. What comes back is the neutral
+				// `TransactionResult` — everything a receipt needs from an EVM and nothing
+				// else — so every line below is the NODE's own half: the block it landed in,
+				// the running `cumulativeGasUsed`, log positions, and the receipt itself.
+				// THE SENDER IS PASSED, NOT LEFT TO BE FOUND. It is the node's own value
+				// (recovered, or claimed in `senderMode:'trusted'`), and the receipt's `from`
+				// below is the SAME value — so "who the engine executed as" and "who the
+				// receipt names" cannot drift apart by engine.
+				//
+				// ...AND WHETHER IT MAY SEND IT AT ALL IS ANSWERED FIRST, HERE, against the
+				// state this transaction is about to run on and in the node's own words, so
+				// that a replayed, unaffordable or unreachable-nonce transaction is refused
+				// identically on every engine instead of in whichever vocabulary the
+				// installed one happens to speak. Nothing has been committed for this
+				// transaction when it throws: no receipt is built, no log is recorded, and
+				// the block below is never stored.
+				await refuseIfSenderCannotSend(tx, sender);
+				executed = true;
+				const res = await engine.transact({
+					tx,
+					sender,
+					block,
+					...(consoleAddress === undefined
+						? {}
+						: {recordCallsTo: consoleAddress}),
 				});
-			const from = sender.toString();
-			const to = (tx as any).to ? (tx as any).to.toString() : null;
-			const created = res.createdAddress ? hex(res.createdAddress) : null;
-			const rcptLogs: SerializedLog[] = res.logs.map((log, i) => {
-				const sl: SerializedLog = {
-					address: hex(log.address),
-					topics: log.topics.map((t) => hex(t)),
-					data: hex(log.data),
-					blockNumber,
-					blockHash,
+				cumulativeGasUsed += res.gasUsed;
+				const h = txHashOf(tx);
+				if (consoleAddress !== undefined)
+					consoleCalls.push({
+						calls: recordedCallsOf(res, `transaction ${h}`),
+						txHash: h,
+						txIndex,
+					});
+				const from = sender.toString();
+				const to = (tx as any).to ? (tx as any).to.toString() : null;
+				const created = res.createdAddress ? hex(res.createdAddress) : null;
+				const rcptLogs: SerializedLog[] = res.logs.map((log, i) => {
+					const sl: SerializedLog = {
+						address: hex(log.address),
+						topics: log.topics.map((t) => hex(t)),
+						data: hex(log.data),
+						blockNumber,
+						blockHash,
+						transactionHash: h,
+						transactionIndex: txIndex,
+						logIndex: blockLogs.length + i,
+					};
+					return sl;
+				});
+				blockLogs.push(...rcptLogs);
+
+				const receipt: SerializedReceipt = {
 					transactionHash: h,
 					transactionIndex: txIndex,
-					logIndex: blockLogs.length + i,
+					blockNumber,
+					blockHash,
+					from,
+					to,
+					contractAddress: created,
+					cumulativeGasUsed: numHex(cumulativeGasUsed),
+					gasUsed: numHex(res.gasUsed),
+					effectiveGasPrice: numHex(res.effectiveGasPrice),
+					status: res.status,
+					type: (tx as any).type ?? 0,
+					logs: rcptLogs,
+					logsBloom: hex(res.logsBloom),
 				};
-				return sl;
-			});
-			blockLogs.push(...rcptLogs);
+				receipts.set(h, receipt);
 
-			const receipt: SerializedReceipt = {
-				transactionHash: h,
-				transactionIndex: txIndex,
-				blockNumber,
-				blockHash,
-				from,
-				to,
-				contractAddress: created,
-				cumulativeGasUsed: numHex(cumulativeGasUsed),
-				gasUsed: numHex(res.gasUsed),
-				effectiveGasPrice: numHex(res.effectiveGasPrice),
-				status: res.status,
-				type: (tx as any).type ?? 0,
-				logs: rcptLogs,
-				logsBloom: hex(res.logsBloom),
-			};
-			receipts.set(h, receipt);
-
-			const stx: SerializedTx = {
-				hash: h,
-				raw: hex(raw),
-				from,
-				to,
-				nonce: Number((tx as any).nonce),
-				value: numHex((tx as any).value ?? 0n),
-				input: hex((tx as any).data ?? new Uint8Array()),
-				type: (tx as any).type ?? 0,
-				blockNumber,
-				blockHash,
-				transactionIndex: txIndex,
-				gas: numHex((tx as any).gasLimit),
-				gasPrice:
-					(tx as any).gasPrice !== undefined
-						? numHex((tx as any).gasPrice)
-						: null,
-				maxFeePerGas:
-					(tx as any).maxFeePerGas !== undefined
-						? numHex((tx as any).maxFeePerGas)
-						: null,
-				maxPriorityFeePerGas:
-					(tx as any).maxPriorityFeePerGas !== undefined
-						? numHex((tx as any).maxPriorityFeePerGas)
-						: null,
-			};
-			transactions.set(h, stx);
-			txHashes.push(h);
-			txIndex++;
+				const stx: SerializedTx = {
+					hash: h,
+					raw: hex(raw),
+					from,
+					to,
+					nonce: Number((tx as any).nonce),
+					value: numHex((tx as any).value ?? 0n),
+					input: hex((tx as any).data ?? new Uint8Array()),
+					type: (tx as any).type ?? 0,
+					blockNumber,
+					blockHash,
+					transactionIndex: txIndex,
+					gas: numHex((tx as any).gasLimit),
+					gasPrice:
+						(tx as any).gasPrice !== undefined
+							? numHex((tx as any).gasPrice)
+							: null,
+					maxFeePerGas:
+						(tx as any).maxFeePerGas !== undefined
+							? numHex((tx as any).maxFeePerGas)
+							: null,
+					maxPriorityFeePerGas:
+						(tx as any).maxPriorityFeePerGas !== undefined
+							? numHex((tx as any).maxPriorityFeePerGas)
+							: null,
+				};
+				transactions.set(h, stx);
+				txHashes.push(h);
+				txIndex++;
+			}
+		} catch (e) {
+			if (executed && !replay) snapshotNeeded = true;
+			throw e;
 		}
 
 		allLogs.push(...blockLogs);
@@ -1530,6 +1665,34 @@ export async function createNodeWithInternals(
 		if (changeSets) headBlockChangeSet = changeSets.takeChangeSet();
 		if (stateHistoryBlocks !== undefined && headBlockChangeSet !== undefined)
 			sealBlock(blockNumber, headBlockChangeSet, stateHistoryBlocks);
+		if (replay) return {blockNumber, blockHash, txHashes};
+		// THE BLOCK'S LOG RECORD (ADR 0019), appended when the job ends: its header
+		// fields as the block carries them, its transactions with their senders,
+		// and the witnesses a replay is held to.
+		if (logAdapter !== undefined) {
+			const stored = blockStore.get(blockNumber)!;
+			journal.push({
+				format: PERSISTED_LOG_FORMAT,
+				seq: ++logSeq,
+				kind: 'block',
+				number: blockNumber,
+				timestamp: numHex(block.header.timestamp),
+				parentHash: hex(block.header.parentHash),
+				hash: blockHash,
+				coinbase: block.header.coinbase.toString(),
+				mixHash: hex(block.header.mixHash),
+				gasLimit: numHex(block.header.gasLimit),
+				baseFeePerGas: numHex(blockBaseFee),
+				transactions: txs.map((t) => ({
+					raw: t.raw,
+					sender: t.sender.toString(),
+				})),
+				outcome: outcomeDigest(txHashes.map((h) => receipts.get(h))),
+				stateRoot: stored.header.stateRoot,
+				engine: engine.id,
+			});
+			headIsBoundary = true;
+		}
 		// console.log entries: the block is stored, so they may name it; in
 		// transaction order, and BEFORE the newHeads emit, so a subscriber reacting
 		// to the head has already seen what the block logged (ADR 0018).
@@ -4245,8 +4408,8 @@ export async function createNodeWithInternals(
 	}
 
 	// ---------- persistence auto-load on creation ----------
-	if (options.persistence) {
-		const saved = await options.persistence.load();
+	if (dumpAdapter) {
+		const saved = await dumpAdapter.load();
 		if (saved && saved.chainId === chainId) await loadState(saved);
 	}
 
@@ -4255,9 +4418,276 @@ export async function createNodeWithInternals(
 	// its state is durable (`test/persistence-reload.spec.ts` reloads the page on
 	// the strength of that). A request arriving while the hook runs simply queues.
 	async function persistIfNeeded() {
-		if (!options.persistence) return;
-		await options.persistence.save(await dumpState());
+		if (!dumpAdapter) return;
+		await dumpAdapter.save(await dumpState());
 	}
+
+	/**
+	 * LOAD A LOGGED CHAIN, at construction (ADR 0019): the snapshot, then every
+	 * record after the one it covers, each block rebuilt under the header fields
+	 * it RECORDED (so its hash comes out as it did) and checked against its three
+	 * witnesses. Anything that would make the replayed chain differ from the saved
+	 * one is REFUSED, failing `createNode`, and nothing is written: a record of an
+	 * unknown format, a gap in `seq`, records with no snapshot, a block whose
+	 * parent is not the head, a transaction the replay refuses, or a block whose
+	 * hash, receipts or state root come out different.
+	 *
+	 * A store holding nothing gets a snapshot of this node's genesis, so the base
+	 * a log replays onto is always written down rather than rebuilt from options
+	 * that may have changed. One whose snapshot is UNTAGGED (written by `save()`
+	 * or by a webevm before the log) is loaded and re-written tagged, which drops
+	 * any record it holds: such a snapshot replaced whatever the log said. One
+	 * whose snapshot is another chain's (`chainId`) is replaced by this genesis, as
+	 * the whole-dump path does on its first save.
+	 */
+	async function restoreFromLog(adapter: LogPersistenceAdapter): Promise<void> {
+		const saved = await adapter.loadLog();
+		const records = saved?.records ?? [];
+		const lastSeq = records.reduce((m, r) => Math.max(m, r.seq ?? 0), 0);
+		if (saved === null || saved.snapshot === null) {
+			if (records.length > 0)
+				throw refuseReplay(
+					`the store holds ${records.length} log record(s) and no snapshot to replay them onto`,
+				);
+			await adapter.writeSnapshot(await dumpState(), 0);
+			return;
+		}
+		if (saved.snapshot.chainId !== chainId) {
+			logSeq = lastSeq;
+			await adapter.writeSnapshot(await dumpState(), logSeq);
+			return;
+		}
+		// The snapshot IS the state: what this node built at genesis from its own
+		// options goes first, so an account the saved chain never had cannot
+		// survive into it (a load alone writes over and removes nothing).
+		sm.clearState();
+		await loadState(saved.snapshot);
+		if (saved.covers === undefined) {
+			logSeq = lastSeq;
+			await adapter.writeSnapshot(await dumpState(), logSeq);
+			return;
+		}
+		logSeq = saved.covers;
+		for (const r of records) {
+			if (r.seq <= saved.covers) continue;
+			if (r.format !== PERSISTED_LOG_FORMAT)
+				throw refuseReplay(
+					`record ${r.seq} has format ${JSON.stringify(r.format)}, and this webevm reads format ${PERSISTED_LOG_FORMAT} only`,
+				);
+			if (r.seq !== logSeq + 1)
+				throw refuseReplay(
+					`the log jumps from record ${logSeq} to record ${r.seq}, so a record is missing`,
+				);
+			if (r.kind === 'block') await replayBlock(r);
+			else if (r.kind === 'cheat') {
+				if (!LOGGED_CHEATS.has(r.method))
+					throw refuseReplay(
+						`record ${r.seq} is a cheat '${r.method}', which is not a state cheat this webevm logs`,
+					);
+				try {
+					await request({method: r.method, params: r.params});
+				} catch (e) {
+					throw refuseReplay(
+						`record ${r.seq}, the cheat '${r.method}', fails on replay (${(e as Error)?.message ?? e})`,
+					);
+				}
+				headIsBoundary = false;
+			} else
+				throw refuseReplay(
+					`record ${(r as PersistedLogRecord).seq} is of unknown kind ${JSON.stringify((r as {kind?: unknown}).kind)}`,
+				);
+			logSeq = r.seq;
+			recordsSinceSnapshot++;
+		}
+	}
+
+	/** Rebuild one logged block and hold it to its witnesses. */
+	async function replayBlock(r: PersistedBlockRecord): Promise<void> {
+		const at = `block ${r.number} (record ${r.seq}, mined by the '${r.engine}' engine, replayed on '${engine.id}')`;
+		if (r.parentHash !== hex(parentHash))
+			throw refuseReplay(
+				`${at} names parent ${r.parentHash}, and the chain's head is ${hex(parentHash)}`,
+			);
+		let out: Awaited<ReturnType<typeof executeAndMine>>;
+		try {
+			const txs = r.transactions.map(({raw, sender}) => {
+				const bytes = raw instanceof Uint8Array ? raw : hexToBytes(String(raw));
+				return {
+					tx: createTxFromRLP(bytes, {common}),
+					raw: bytes,
+					sender: createAddressFromString(sender),
+				};
+			});
+			out = await executeAndMine(txs, r);
+		} catch (e) {
+			throw refuseReplay(
+				`${at} cannot be replayed: ${(e as Error)?.message ?? e}`,
+			);
+		}
+		if (out.blockHash !== r.hash)
+			throw refuseReplay(
+				`${at} comes out with hash ${out.blockHash}, and the log recorded ${r.hash}`,
+			);
+		const outcome = outcomeDigest(out.txHashes.map((h) => receipts.get(h)));
+		if (outcome !== r.outcome)
+			throw refuseReplay(
+				`${at} comes out with different receipts (status, gas, logs or created address) than the ones it was mined with`,
+			);
+		const root = blockStore.get(out.blockNumber)!.header.stateRoot;
+		if (root !== r.stateRoot)
+			throw refuseReplay(
+				`${at} comes out with state root ${root}, and the log recorded ${r.stateRoot}`,
+			);
+		headIsBoundary = true;
+	}
+
+	/**
+	 * END A JOB'S PERSISTENCE (log adapters only): append the records the job
+	 * produced, in one call the job's own request awaits, so the request resolves
+	 * only once its blocks are durable, exactly as the whole-dump `save` made it.
+	 * When the log alone can no longer reproduce the state ({@link snapshotNeeded})
+	 * a snapshot is written instead, and awaited too, since it IS the durable copy
+	 * of what the job did. Then the snapshot policy: past `snapshotEvery` records,
+	 * one is queued as a job of its own; otherwise the idle timer is re-armed.
+	 */
+	async function flushLog(): Promise<void> {
+		if (logAdapter === undefined) return;
+		if (snapshotNeeded) {
+			await (
+				await takeLogSnapshot()
+			).written;
+			return;
+		}
+		if (journal.length === 0) return;
+		const batch = journal.splice(0, journal.length);
+		try {
+			await logAdapter.appendLog(batch);
+		} catch (e) {
+			// The batch may not be durable, and the next one must not leave a gap:
+			// the next flush writes a snapshot covering all of it.
+			snapshotNeeded = true;
+			armIdleSnapshot();
+			throw e;
+		}
+		recordsSinceSnapshot += batch.length;
+		if (recordsSinceSnapshot >= snapshotEvery)
+			void serialise(() => snapshotIfDue(snapshotEvery)).catch(
+				reportSnapshotFailure,
+			);
+		else armIdleSnapshot();
+	}
+
+	const snapshotEvery =
+		logAdapter?.snapshotEvery !== undefined &&
+		Number.isSafeInteger(logAdapter.snapshotEvery) &&
+		logAdapter.snapshotEvery > 0
+			? logAdapter.snapshotEvery
+			: DEFAULT_SNAPSHOT_EVERY;
+	const snapshotWhenIdle =
+		logAdapter?.snapshotWhenIdle === false
+			? undefined
+			: (logAdapter?.snapshotWhenIdle ?? DEFAULT_SNAPSHOT_WHEN_IDLE);
+	let idleTimer: ReturnType<typeof setTimeout> | undefined;
+	let disposed = false;
+
+	function armIdleSnapshot(): void {
+		if (snapshotWhenIdle === undefined || disposed) return;
+		if (idleTimer !== undefined) clearTimeout(idleTimer);
+		idleTimer = setTimeout(() => {
+			idleTimer = undefined;
+			void serialise(() =>
+				snapshotIfDue(Math.max(1, snapshotWhenIdle.minRecords)),
+			).catch(reportSnapshotFailure);
+		}, snapshotWhenIdle.afterMs);
+	}
+
+	function reportSnapshotFailure(e: unknown): void {
+		console.error(
+			'webevm: a persistence write failed outside the request that caused it. The snapshot and the records written before it are intact, and the next snapshot will try again.',
+			e,
+		);
+	}
+
+	/**
+	 * A POLICY SNAPSHOT, as a job of its own: taken when `min` records wait, the
+	 * head is a boundary ({@link headIsBoundary}) and no snapshot is being
+	 * written. The node is held only while the dump is built; the write goes on
+	 * in the background, and the requests behind it run meanwhile.
+	 */
+	async function snapshotIfDue(min: number): Promise<void> {
+		if (logAdapter === undefined) return;
+		if (snapshotNeeded) {
+			await (
+				await takeLogSnapshot()
+			).written;
+			return;
+		}
+		if (recordsSinceSnapshot < min || !headIsBoundary) return;
+		if (snapshotWrite !== undefined) return;
+		const {written} = await takeLogSnapshot();
+		written.catch(reportSnapshotFailure);
+	}
+
+	/**
+	 * DUMP NOW and start writing it as the snapshot covering every record so far.
+	 * Returns once the dump is taken; `written` settles with the write. Snapshots
+	 * are written one after another, never two at once. A write that fails puts
+	 * back what it was to clear: the count of records waiting, and the need for a
+	 * snapshot if there was one.
+	 */
+	async function takeLogSnapshot(): Promise<{written: Promise<void>}> {
+		const adapter = logAdapter!;
+		const covers = logSeq;
+		const needed = snapshotNeeded;
+		const waiting = recordsSinceSnapshot;
+		// Everything the journal holds is in this dump.
+		journal.length = 0;
+		const state = await dumpState();
+		snapshotNeeded = false;
+		recordsSinceSnapshot = 0;
+		if (idleTimer !== undefined) clearTimeout(idleTimer);
+		idleTimer = undefined;
+		const previous = snapshotWrite;
+		const written = (async () => {
+			if (previous !== undefined) await previous.catch(swallow);
+			await adapter.writeSnapshot(state, covers);
+		})();
+		const tracked: Promise<void> = written.then(
+			() => {
+				if (snapshotWrite === tracked) snapshotWrite = undefined;
+			},
+			() => {
+				if (snapshotWrite === tracked) snapshotWrite = undefined;
+				if (needed) snapshotNeeded = true;
+				recordsSinceSnapshot += waiting;
+			},
+		);
+		snapshotWrite = tracked;
+		return {written};
+	}
+
+	/**
+	 * A JOB, WITH ITS PERSISTENCE: on a log adapter the job's records are flushed
+	 * when it ends, failed or not (a `mine` of several blocks that fails on the
+	 * second has a first to keep). Without one, the job as it was.
+	 */
+	async function logged<T>(job: () => Promise<T>): Promise<T> {
+		if (logAdapter === undefined) return job();
+		let out: T;
+		try {
+			out = await job();
+		} catch (e) {
+			await flushLog().catch(reportSnapshotFailure);
+			throw e;
+		}
+		await flushLog();
+		return out;
+	}
+
+	// The logged chain is restored HERE rather than beside the whole-dump load
+	// above, once everything it uses is declared, and still before the interval
+	// timer is armed, for the reason that timer is armed last.
+	if (logAdapter) await restoreFromLog(logAdapter);
 
 	/**
 	 * ARM INTERVAL MINING, once the node is otherwise built.
@@ -4285,13 +4715,14 @@ export async function createNodeWithInternals(
 			// THROWS cannot strand the flag and silently stop interval mining.
 			void serialise(() => {
 				minePending = false;
-				return mineBlock();
+				return logged(mineBlock);
 			});
 		}, miningConfig.intervalMs);
 	}
 
 	// wrap mine() to persist
 	async function mineAndPersist() {
+		if (logAdapter !== undefined) return logged(mineBlock);
 		const r = await mineBlock();
 		await persistIfNeeded();
 		return r;
@@ -4300,6 +4731,7 @@ export async function createNodeWithInternals(
 	// wrap request so state-changing methods persist after mining
 	const baseRequest = request;
 	async function persistingRequest(args: RequestArguments): Promise<unknown> {
+		if (logAdapter !== undefined) return logged(() => loggingRequest(args));
 		const out = await baseRequest(args);
 		if (
 			((args.method === 'eth_sendRawTransaction' ||
@@ -4321,6 +4753,71 @@ export async function createNodeWithInternals(
 		}
 		return out;
 	}
+
+	/**
+	 * A REQUEST ON A LOG ADAPTER: a state cheat becomes a record (its parameters
+	 * cloned BEFORE it runs, so a parameter that cannot be stored refuses the
+	 * cheat rather than leaving a change no record describes), and a revert that
+	 * replaced the chain asks for a snapshot. Blocks record themselves where they
+	 * are mined (`executeAndMine`), whichever request mined them.
+	 */
+	async function loggingRequest(args: RequestArguments): Promise<unknown> {
+		const cheat = LOGGED_CHEATS.has(args.method);
+		let params: unknown[] = [];
+		if (cheat) {
+			try {
+				params = structuredClone((args.params as unknown[] | undefined) ?? []);
+			} catch (e) {
+				throw new RpcError(
+					-32602,
+					`${args.method}: its parameters cannot be persisted (${(e as Error)?.message ?? e})`,
+				);
+			}
+		}
+		let out: unknown;
+		try {
+			out = await baseRequest(args);
+		} catch (e) {
+			// Every state cheat validates before it writes, except `evm_setAccount`,
+			// which can fail on its code or storage after the account is written.
+			if (args.method === 'evm_setAccount') snapshotNeeded = true;
+			throw e;
+		}
+		if (cheat) {
+			journal.push({
+				format: PERSISTED_LOG_FORMAT,
+				seq: ++logSeq,
+				kind: 'cheat',
+				method: args.method,
+				params,
+			});
+			headIsBoundary = false;
+		}
+		if (
+			(args.method === 'evm_revert' || args.method === 'anvil_revert') &&
+			out === true
+		)
+			snapshotNeeded = true;
+		return out;
+	}
+
+	/** `node.loadState` on a log adapter: the loaded chain becomes the snapshot. */
+	async function loadStateAndPersist(state: SerializedState): Promise<void> {
+		if (logAdapter === undefined) return loadState(state);
+		return logged(async () => {
+			try {
+				await loadState(state);
+			} finally {
+				// Even a load that failed part way may have written state.
+				snapshotNeeded = true;
+				headIsBoundary = true;
+			}
+		});
+	}
+
+	// The idle timer may only fire once the node is built (see the interval
+	// timer above for why): a log replayed at construction arms it here.
+	if (recordsSinceSnapshot > 0) armIdleSnapshot();
 
 	// THE PUBLIC SURFACE, AND THE ONLY PLACE THE LOCK IS TAKEN. Everything above
 	// this line calls the node's internals DIRECTLY and never through here, which is
@@ -4347,7 +4844,8 @@ export async function createNodeWithInternals(
 		request: publicRequest,
 		mine: () => serialise(mineAndPersist),
 		dumpState: () => serialise(dumpState),
-		loadState: (state: SerializedState) => serialise(() => loadState(state)),
+		loadState: (state: SerializedState) =>
+			serialise(() => loadStateAndPersist(state)),
 		computeStateRoot,
 		senderMode,
 		// Identity only: the engine object itself stays internal, so the reading is a
@@ -4405,6 +4903,9 @@ export async function createNodeWithInternals(
 		},
 		async dispose() {
 			if (intervalTimer) clearInterval(intervalTimer);
+			disposed = true;
+			if (idleTimer !== undefined) clearTimeout(idleTimer);
+			idleTimer = undefined;
 			headSubs.clear();
 			consoleSubs.clear();
 			// A disposed node stops answering on every port it was serving, so a

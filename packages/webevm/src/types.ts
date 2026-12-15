@@ -66,6 +66,132 @@ export interface PersistenceAdapter {
 }
 
 /**
+ * A PERSISTENCE ADAPTER THAT KEEPS A LOG (`docs/adr/0019-persistence-is-a-log-of-blocks-over-a-periodic-snapshot.md`):
+ * a SNAPSHOT (a `dumpState`, tagged with the last record it covers) plus an
+ * append-only list of RECORDS, one per mined block and one per state cheat, so
+ * that saving a block costs that block and not the whole chain.
+ * `createIndexedDBPersistence()` is one; a node handed an object with these
+ * three methods persists through them, and one with only {@link PersistenceAdapter}'s
+ * `load` / `save` persists the whole dump after each block, as before.
+ *
+ * WHAT THE NODE PROMISES THE ADAPTER:
+ *   - `appendLog` is awaited inside the request that produced the records, so a
+ *     request resolves only once its block is durable (the guarantee the
+ *     whole-dump `save` gives, ADR 0012). Records arrive in `seq` order, each
+ *     `seq` one more than the last, across calls.
+ *   - `writeSnapshot(state, covers)` may still be running when the next
+ *     `appendLog` is called (a snapshot is taken off the request path), but a
+ *     second `writeSnapshot` is never issued before the first settled, and every
+ *     record appended after it has a `seq` above `covers`.
+ *
+ * WHAT THE NODE NEEDS FROM IT:
+ *   - each `appendLog` durable before it resolves; a crash may lose the call in
+ *     flight, or a SUFFIX of its records, never a record in the middle;
+ *   - `writeSnapshot` replaces the snapshot and may then drop the records at or
+ *     below `covers`, in either order and not necessarily atomically: a record
+ *     the snapshot covers is skipped on load, and it must NEVER drop a record
+ *     above `covers`;
+ *   - `loadLog` returns the snapshot, its `covers` tag, and every record it
+ *     holds in ascending `seq`.
+ *
+ * The same rule as `save` holds for all three: they are awaited while the node
+ * is held, so they must not call back into the node.
+ */
+export interface LogPersistenceAdapter {
+	/** The saved snapshot and log, or `null` when nothing was ever saved. */
+	loadLog(): Promise<PersistedLog | null>;
+	/** Append records, durably, before resolving. */
+	appendLog(records: readonly PersistedLogRecord[]): Promise<void>;
+	/**
+	 * Replace the snapshot with `state`, which holds the effect of every record
+	 * up to `covers`; the records at or below it may then be dropped.
+	 */
+	writeSnapshot(state: SerializedState, covers: number): Promise<void>;
+	/**
+	 * Take a snapshot once this many records have been appended since the last
+	 * one (default 256). It is taken as its own job right after the request that
+	 * crossed the count resolves, never inside it. A smaller number makes a
+	 * reload replay less and costs more dumps.
+	 */
+	readonly snapshotEvery?: number;
+	/**
+	 * Also take a snapshot when no record was appended for `afterMs`
+	 * milliseconds and at least `minRecords` are waiting (default `{afterMs:
+	 * 1000, minRecords: 32}`); `false` turns it off.
+	 */
+	readonly snapshotWhenIdle?: {afterMs: number; minRecords: number} | false;
+}
+
+/** What {@link LogPersistenceAdapter.loadLog} returns. */
+export interface PersistedLog {
+	/** The last snapshot written, or `null` if none ever was. */
+	snapshot: SerializedState | null;
+	/**
+	 * The `seq` of the last record the snapshot covers. ABSENT for a snapshot
+	 * written by `save()` or by a version of webevm before the log, which covers
+	 * every record the store holds: those are older than it.
+	 */
+	covers?: number;
+	/** Every record held, in ascending `seq`, including any the snapshot covers. */
+	records: PersistedLogRecord[];
+}
+
+/**
+ * The version of the record format. A node refuses a record of any other
+ * format rather than guess at it. Bump it when a record stops meaning what
+ * this version's replay does with it.
+ */
+export const PERSISTED_LOG_FORMAT = 1;
+
+/** One record of a {@link LogPersistenceAdapter}'s log. */
+export type PersistedLogRecord = PersistedBlockRecord | PersistedCheatRecord;
+
+/**
+ * A MINED BLOCK, with everything its replay needs to come out byte for byte:
+ * the header fields the node sets (each block's own, so a replay does not
+ * depend on the clock or on the options of the node that replays it), the raw
+ * transactions in order WITH THEIR SENDERS (so a replay recovers nothing, and
+ * a trusted-sender transaction replays as the sender it was mined as), and
+ * three witnesses the replay is checked against: the block hash, a digest of
+ * its receipts, and its state root.
+ */
+export interface PersistedBlockRecord {
+	format: 1;
+	seq: number;
+	kind: 'block';
+	number: number;
+	/** Hex quantity, seconds. */
+	timestamp: string;
+	parentHash: string;
+	hash: string;
+	coinbase: string;
+	mixHash: string;
+	/** Hex quantity. */
+	gasLimit: string;
+	/** Hex quantity. */
+	baseFeePerGas: string;
+	transactions: {raw: Uint8Array; sender: string}[];
+	/** keccak256 of the block's receipts, in order, as the node serialises them. */
+	outcome: string;
+	/** The block's state root: the zero hash on a node without `computeStateRoot`. */
+	stateRoot: string;
+	/** The id of the engine that mined it, for the refusal message only. */
+	engine: string;
+}
+
+/**
+ * A STATE CHEAT (`evm_setBalance` and its kin, under every alias), replayed
+ * by calling the method again with the same parameters.
+ */
+export interface PersistedCheatRecord {
+	format: 1;
+	seq: number;
+	kind: 'cheat';
+	method: string;
+	params: unknown[];
+}
+
+/**
  * Sender-derivation mode.
  * - `'recover'` (DEFAULT): derive the sender from the signature with ecrecover,
  *   exactly as a real node does. The tx is self-authenticating: a caller cannot
@@ -631,8 +757,13 @@ export interface NodeOptions {
 	senderMode?: SenderMode;
 	/** Mining strategy. Default {type:'auto'}. */
 	miningConfig?: MiningConfig;
-	/** Optional persistence adapter (e.g. IndexedDB). */
-	persistence?: PersistenceAdapter;
+	/**
+	 * Optional persistence adapter (e.g. IndexedDB). One with `loadLog` /
+	 * `appendLog` / `writeSnapshot` ({@link LogPersistenceAdapter}, which
+	 * `createIndexedDBPersistence()` returns) saves each block as one record;
+	 * one with only `load` / `save` saves the whole dump after each block.
+	 */
+	persistence?: PersistenceAdapter | LogPersistenceAdapter;
 	/** Constant gas-fee values (slim node — no real fee market). */
 	baseFeePerGas?: bigint;
 	gasPrice?: bigint;

@@ -113,6 +113,16 @@ export function createEthereumjsEngine(deps: {
 				};
 			} finally {
 				await stateManager.revert();
+				// ...AND AFTER IT, for the transaction that follows: `runTx` does not
+				// clean the journal when it STARTS, only when it ends (`cleanup()`, which
+				// first deletes every TOUCHED account that is empty, EIP-161). So a read
+				// left its touched set behind, and the next transaction deleted an empty
+				// account the read had merely called (a genesis or cheat-made one), which a
+				// node that never served the read keeps: a read changed state, and a chain
+				// replayed without its reads (ADR 0019) came out different. Cleaning here
+				// is the same reset as above, and touches no account.
+				evm.journal?.cleanJournal?.();
+				stateManager.originalStorageCache?.clear?.();
 			}
 		},
 

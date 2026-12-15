@@ -193,6 +193,12 @@ export function assertConsoleLogNode(c: Record<string, any>) {
 	expect(c.reload.loadedEntries).toBe(0);
 	expect(c.reload.reloadedBlock).toBe('0x2');
 	expect(c.reload.reloadedEntries).toBe(0);
+	// A persistence-log reload re-executes the logging transaction, and still
+	// delivers nothing (the source delivered it once, when it was mined).
+	expect(c.reload.sourceEntries).toBeGreaterThan(0);
+	expect(c.reload.replayedRecords).toBe(2);
+	expect(c.reload.replayedBlock).toBe('0x2');
+	expect(c.reload.replayedEntries).toBe(0);
 
 	// ---- 9. estimation: silent unless asked, then the first execution only ----
 	const e = c.estimation;

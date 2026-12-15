@@ -1,26 +1,108 @@
 /**
- * persistence.ts — IndexedDB persistence adapter for the node.
+ * persistence.ts — the IndexedDB persistence adapter for the node, and an
+ * in-memory one.
  *
- * The node's `dumpState`/`loadState` are async, so the adapter is trivially
- * async (no sync-storage shim needed over async IndexedDB): dump the live-set
- * Maps (+ block list / receipts / tx / logs index) to ONE IndexedDB record and
- * rehydrate on load. Slim, live-set-sized, no trie, no RLP state-root.
+ * `createIndexedDBPersistence()` keeps a LOG (ADR 0019): a snapshot (one
+ * `dumpState`, tagged with the last record it covers) plus one record per mined
+ * block and per state cheat, so a block costs one small `put` however long the
+ * chain is, instead of a structured clone of the whole chain. Before the log it
+ * wrote the whole dump after every block, as `createMemoryPersistence()` and any
+ * adapter with only `load` / `save` still do.
  *
- * bigint-safe JSON: we never put bigints in the serialized state (everything is
- * already hex strings in SerializedState), so a plain structured clone works and
- * we don't even need JSON — IndexedDB can store the object directly.
+ * THE LAYOUT IS THE OLD ONE, EXTENDED IN PLACE: the snapshot is the record the
+ * adapter always wrote, in the same database, object store and key, so a chain
+ * saved by an earlier version loads unchanged; and the log records live in that
+ * SAME store under array keys `[key, seq]`, which IndexedDB orders after every
+ * string key, so they never collide with the snapshot and a range over
+ * `[key, ...]` reads one chain's log. No new object store means no version
+ * bump: an earlier webevm still opens the database (and reads the snapshot),
+ * and deleting the database deletes the log with it.
  */
-import type {PersistenceAdapter, SerializedState} from './types.js';
+import type {
+	LogPersistenceAdapter,
+	PersistedLog,
+	PersistedLogRecord,
+	PersistenceAdapter,
+	SerializedState,
+} from './types.js';
 
 export interface IndexedDBPersistenceOptions {
+	/** Database name. Default `'webevm'`. */
 	db?: string;
+	/** Object store name. Default `'state'`. */
 	store?: string;
+	/** Key of this chain inside the store. Default `'node-state'`. */
 	key?: string;
+	/**
+	 * `false` returns the adapter as it was before the log: `load` / `save` of
+	 * the whole dump, which the node then writes after every block. Default
+	 * `true`.
+	 */
+	log?: boolean;
+	/** See {@link LogPersistenceAdapter.snapshotEvery}. */
+	snapshotEvery?: number;
+	/** See {@link LogPersistenceAdapter.snapshotWhenIdle}. */
+	snapshotWhenIdle?: {afterMs: number; minRecords: number} | false;
+}
+
+/**
+ * The IndexedDB adapter: a {@link LogPersistenceAdapter}, and still a
+ * {@link PersistenceAdapter} for code that calls `load` / `save` itself.
+ */
+export interface IndexedDBPersistence
+	extends PersistenceAdapter, LogPersistenceAdapter {
+	/**
+	 * The saved chain as ONE dump, when it is one: the snapshot, when no log
+	 * record follows it. THROWS when records follow it, since only a node can
+	 * replay them: pass the adapter to `createNode` instead.
+	 */
+	load(): Promise<SerializedState | null>;
+	/**
+	 * Save `state` as the whole chain: it replaces the snapshot and drops the
+	 * log, so the next node loads exactly `state`.
+	 */
+	save(state: SerializedState): Promise<void>;
+	/** Delete the saved chain (snapshot and log). */
+	clear(): Promise<void>;
+}
+
+/** The tag a snapshot carries in the store, beside the dump's own fields. */
+interface StoredSnapshotTag {
+	format: 1;
+	covers: number;
+}
+type StoredSnapshot = SerializedState & {log?: StoredSnapshotTag};
+
+function untag(stored: StoredSnapshot): SerializedState {
+	const {log: _log, ...state} = stored;
+	return state as SerializedState;
+}
+
+function request<T>(req: IDBRequest<T>): Promise<T> {
+	return new Promise((resolve, reject) => {
+		req.onsuccess = () => resolve(req.result);
+		req.onerror = () => reject(req.error);
+	});
+}
+
+function done(tx: IDBTransaction): Promise<void> {
+	return new Promise((resolve, reject) => {
+		tx.oncomplete = () => resolve();
+		tx.onerror = () => reject(tx.error);
+		tx.onabort = () =>
+			reject(tx.error ?? new Error('webevm: IndexedDB transaction aborted'));
+	});
 }
 
 export function createIndexedDBPersistence(
+	opts: IndexedDBPersistenceOptions & {log: false},
+): PersistenceAdapter;
+export function createIndexedDBPersistence(
+	opts?: IndexedDBPersistenceOptions,
+): IndexedDBPersistence;
+export function createIndexedDBPersistence(
 	opts: IndexedDBPersistenceOptions = {},
-): PersistenceAdapter {
+): PersistenceAdapter | IndexedDBPersistence {
 	const dbName = opts.db ?? 'webevm';
 	const storeName = opts.store ?? 'state';
 	const key = opts.key ?? 'node-state';
@@ -29,6 +111,7 @@ export function createIndexedDBPersistence(
 	function getDb(): Promise<IDBDatabase> {
 		if (!dbPromise) {
 			dbPromise = new Promise((resolve, reject) => {
+				// Version 1, as it always was: the log needs no store of its own.
 				const req = indexedDB.open(dbName, 1);
 				req.onupgradeneeded = () => {
 					const db = req.result;
@@ -42,24 +125,108 @@ export function createIndexedDBPersistence(
 		return dbPromise;
 	}
 
-	return {
-		async load(): Promise<SerializedState | null> {
-			const db = await getDb();
-			return new Promise((resolve, reject) => {
+	if (opts.log === false) {
+		return {
+			async load(): Promise<SerializedState | null> {
+				const db = await getDb();
 				const tx = db.transaction(storeName, 'readonly');
-				const req = tx.objectStore(storeName).get(key);
-				req.onsuccess = () => resolve((req.result as SerializedState) ?? null);
-				req.onerror = () => reject(req.error);
-			});
-		},
-		async save(state: SerializedState): Promise<void> {
-			const db = await getDb();
-			return new Promise((resolve, reject) => {
+				const stored = (await request(tx.objectStore(storeName).get(key))) as
+					| StoredSnapshot
+					| undefined;
+				return stored ? untag(stored) : null;
+			},
+			async save(state: SerializedState): Promise<void> {
+				const db = await getDb();
 				const tx = db.transaction(storeName, 'readwrite');
 				tx.objectStore(storeName).put(state, key);
-				tx.oncomplete = () => resolve();
-				tx.onerror = () => reject(tx.error);
-			});
+				return done(tx);
+			},
+		};
+	}
+
+	/** Every log record of this chain, or those up to `upTo`. */
+	const logRange = (upTo = Infinity) =>
+		IDBKeyRange.bound([key, -Infinity], [key, upTo]);
+
+	async function loadLog(): Promise<PersistedLog | null> {
+		const db = await getDb();
+		const tx = db.transaction(storeName, 'readonly');
+		const store = tx.objectStore(storeName);
+		const [stored, records] = await Promise.all([
+			request(store.get(key)) as Promise<StoredSnapshot | undefined>,
+			request(store.getAll(logRange())) as Promise<PersistedLogRecord[]>,
+		]);
+		if (stored === undefined && records.length === 0) return null;
+		return {
+			snapshot: stored === undefined ? null : untag(stored),
+			...(stored?.log === undefined ? {} : {covers: stored.log.covers}),
+			records,
+		};
+	}
+
+	return {
+		snapshotEvery: opts.snapshotEvery,
+		snapshotWhenIdle: opts.snapshotWhenIdle,
+		loadLog,
+
+		async appendLog(records: readonly PersistedLogRecord[]): Promise<void> {
+			const db = await getDb();
+			const tx = db.transaction(storeName, 'readwrite');
+			const store = tx.objectStore(storeName);
+			for (const r of records) store.put(r, [key, r.seq]);
+			return done(tx);
+		},
+
+		async writeSnapshot(state: SerializedState, covers: number): Promise<void> {
+			const db = await getDb();
+			// ONE TRANSACTION: the snapshot and the truncation commit together, so
+			// there is no moment where both the snapshot and the records it covers are
+			// gone or both are kept. The node would cope with the second (it skips a
+			// covered record), not with a record above `covers` dropped, which this
+			// range cannot reach.
+			const tx = db.transaction(storeName, 'readwrite');
+			const store = tx.objectStore(storeName);
+			const tagged: StoredSnapshot = {...state, log: {format: 1, covers}};
+			store.put(tagged, key);
+			store.delete(logRange(covers));
+			return done(tx);
+		},
+
+		async load(): Promise<SerializedState | null> {
+			const log = await loadLog();
+			if (log === null || log.snapshot === null) {
+				if (log !== null && log.records.length > 0)
+					throw new Error(
+						`webevm: the IndexedDB store '${storeName}' of database '${dbName}' holds a log for '${key}' and no snapshot: it cannot be read as one state.`,
+					);
+				return null;
+			}
+			const covers = log.covers ?? Infinity;
+			if (log.records.some((r) => r.seq > covers))
+				throw new Error(
+					`webevm: the chain saved under '${key}' is a snapshot plus a log of later blocks, which only a node can replay. ` +
+						`Pass this adapter to createNode({persistence}) to load it, or read the node's dumpState() once it is loaded.`,
+				);
+			return log.snapshot;
+		},
+
+		async save(state: SerializedState): Promise<void> {
+			const db = await getDb();
+			const tx = db.transaction(storeName, 'readwrite');
+			const store = tx.objectStore(storeName);
+			// Untagged, and the log dropped with it: this IS the whole chain now.
+			store.put(state, key);
+			store.delete(logRange());
+			return done(tx);
+		},
+
+		async clear(): Promise<void> {
+			const db = await getDb();
+			const tx = db.transaction(storeName, 'readwrite');
+			const store = tx.objectStore(storeName);
+			store.delete(key);
+			store.delete(logRange());
+			return done(tx);
 		},
 	};
 }

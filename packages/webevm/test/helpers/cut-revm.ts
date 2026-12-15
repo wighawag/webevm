@@ -134,6 +134,11 @@
  *   - 'snapshots'    : the SHARED snapshot battery (helpers/snapshots.ts):
  *                      `evm_snapshot` / `evm_revert` restore what revm then
  *                      executes the continuing chain over
+ *   - 'persistence-log': the SHARED persistence log battery
+ *                      (helpers/persistence-log.ts) on revm, plus a log across
+ *                      engines (helpers/persistence-log-engines.ts)
+ *   - 'persistence-log-reload': the whole scenario across a REAL page reload
+ *   - 'persistence-cost': what saving and reloading cost, on revm
  */
 import type {
 	CodeUnderTest,
@@ -176,6 +181,13 @@ import {
 	runRevmPersistRead,
 } from './revm-persistence-reload.js';
 import {revmWorkerRoundtrip} from './revm-worker-roundtrip.js';
+import {runPersistenceLogChecks} from './persistence-log.js';
+import {runPersistenceLogEngineChecks} from './persistence-log-engines.js';
+import {
+	persistenceLogWriteBoth,
+	persistenceLogReadBoth,
+} from './persistence-log-reload.js';
+import {runPersistenceCost} from './persistence-cost.js';
 import {driveMisusedEngineWorker, reportEarlySignal} from './engine-misuse.js';
 
 const cut: CodeUnderTest = {
@@ -507,6 +519,39 @@ const cut: CodeUnderTest = {
 		if (ctx.params.mode === 'genesis-cheats') {
 			try {
 				results.revmGenesisCheats = await runRevmGenesisCheats();
+			} catch (e) {
+				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));
+			}
+			return {results, timings, errors, env: captureEnv()};
+		}
+
+		if (
+			ctx.params.mode === 'persistence-log' ||
+			ctx.params.mode === 'persistence-log-reload' ||
+			ctx.params.mode === 'persistence-cost'
+		) {
+			try {
+				const wasm = await WebAssembly.compile(bundlerResolvedWasm);
+				const makeEngine = () => createRevmEngine({wasm});
+				if (ctx.params.mode === 'persistence-log') {
+					results.persistenceLog = await runPersistenceLogChecks({
+						makeEngine,
+						db: 'persistence-log-revm',
+					});
+					results.persistenceLogEngines =
+						await runPersistenceLogEngineChecks(makeEngine);
+				} else if (ctx.params.mode === 'persistence-log-reload') {
+					const db = 'persistence-log-reload-revm';
+					if (ctx.phase === 'write')
+						results.write = await persistenceLogWriteBoth(db, makeEngine);
+					else results.read = await persistenceLogReadBoth(db, makeEngine);
+				} else {
+					results.persistenceCost = await runPersistenceCost({
+						makeEngine,
+						db: 'persistence-cost-revm',
+						blocks: Number(ctx.params.blocks ?? 400),
+					});
+				}
 			} catch (e) {
 				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));
 			}
