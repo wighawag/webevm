@@ -1064,6 +1064,17 @@ export async function createNodeWithInternals(
 	 */
 	let compactionNeeded = false;
 	/**
+	 * THE STORE HOLDS NO BASE DUMP OF THIS CHAIN YET (it was empty, another
+	 * chain's, or an untagged one), and nothing has changed since this node
+	 * opened it, so nothing was written: opening a store and reading it leaves
+	 * it as it was. The first job that changes state writes the base dump BEFORE
+	 * its change ({@link payOwedBase}), then appends its records as usual; a
+	 * change that reaches a flush without it having been written (a `loadState`,
+	 * a revert, a failure) compacts instead ({@link flushLog}). No record is ever
+	 * appended while it is owed.
+	 */
+	let baseOwed = false;
+	/**
 	 * A compaction failed during a job that changed nothing (a read). Reads do
 	 * not retry it until a job that changes state has, so a store that cannot be
 	 * written (a full disk) fails the requests that need it durable, and not
@@ -1558,6 +1569,9 @@ export async function createNodeWithInternals(
 		txs: SubmittedTx[],
 		replay?: PersistedBlockRecord,
 	): Promise<{blockNumber: number; blockHash: string; txHashes: string[]}> {
+		// The store's base dump, if it is owed, goes first: it is the state this
+		// block is mined on, and its record follows it in the log.
+		if (!replay && baseOwed) await payOwedBase();
 		const number = replay
 			? BigInt(replay.number)
 			: (blockEnv?.number ?? BigInt(latestNumber + 1));
@@ -4504,13 +4518,17 @@ export async function createNodeWithInternals(
 	 * parent is not the head, a transaction the replay refuses, or a block whose
 	 * hash, receipts or state root come out different.
 	 *
-	 * A store holding nothing gets a base dump of this node's genesis, so the base
-	 * a log replays onto is always written down rather than rebuilt from options
-	 * that may have changed. One whose base dump is UNTAGGED (written by `save()`
-	 * or by a webevm before the log) is loaded and re-written tagged, which drops
-	 * any record it holds: such a base dump replaced whatever the log said. One
-	 * whose base dump is another chain's (`chainId`) is replaced by this genesis, as
-	 * the whole-dump path does on its first save.
+	 * A store holding nothing OWES a base dump of this node's genesis
+	 * ({@link baseOwed}), so the base a log replays onto is always written down
+	 * rather than rebuilt from options that may have changed. One whose base dump
+	 * is UNTAGGED (written by `save()` or by a webevm before the log) is loaded,
+	 * and owes it re-written tagged, which drops any record it holds: such a base
+	 * dump replaced whatever the log said. One whose base dump is another chain's
+	 * (`chainId`) owes this genesis in its place, as the whole-dump path replaces
+	 * it on its first save. NOTHING IS WRITTEN HERE: the owed base dump is written
+	 * by the first job that changes state, so a node that only reads (a probe that
+	 * opens the store to look, then disposes) leaves the store exactly as it was,
+	 * and a later node with other genesis options builds its own genesis.
 	 */
 	async function restoreFromLog(adapter: LogPersistenceAdapter): Promise<void> {
 		const saved = await adapter.loadLog();
@@ -4521,12 +4539,12 @@ export async function createNodeWithInternals(
 				throw refuseReplay(
 					`the store holds ${records.length} log record(s) and no base dump to replay them onto`,
 				);
-			await writeBaseAtConstruction(adapter);
+			baseOwed = true;
 			return;
 		}
 		if (saved.base.chainId !== chainId) {
 			logSeq = lastSeq;
-			await writeBaseAtConstruction(adapter);
+			baseOwed = true;
 			return;
 		}
 		// The base dump IS the state: what this node built at genesis from its own
@@ -4548,7 +4566,7 @@ export async function createNodeWithInternals(
 		}
 		if (saved.covers === undefined) {
 			logSeq = lastSeq;
-			await writeBaseAtConstruction(adapter);
+			baseOwed = true;
 			return;
 		}
 		logSeq = saved.covers;
@@ -4591,25 +4609,29 @@ export async function createNodeWithInternals(
 	}
 
 	/**
-	 * A BASE DUMP THE STORE NEEDS BEFORE ANY RECORD (a fresh store, another
-	 * chain's, an untagged one), written at construction. A write that fails does
-	 * not stop the node from starting: it reports it and leaves the base dump owed
-	 * ({@link compactionNeeded}), so the next job that changes state writes it
-	 * before appending anything. No record is ever appended over a base dump that
-	 * does not cover what came before it (an untagged one would drop it on load).
+	 * WRITE THE BASE DUMP THE STORE IS OWED ({@link baseOwed}: a fresh store,
+	 * another chain's, an untagged one), just BEFORE the first change this node
+	 * makes: a block about to be mined, a state cheat about to run. It is the
+	 * state as this node opened it, under a fresh tip (it replaces whatever the
+	 * store held), covering every record the store held; the change's own record
+	 * then follows it. A crash between the two leaves that base dump, which is
+	 * the chain as of the last request that resolved.
+	 *
+	 * A write that fails does not fail the change: the base dump is then owed as
+	 * a compaction ({@link compactionNeeded}), so the job's flush writes one
+	 * covering the change too (failing the request if the store still cannot be
+	 * written), and still nothing is appended. No record is ever appended over a
+	 * base dump that does not cover what came before it (an untagged one would
+	 * drop it on load).
 	 */
-	async function writeBaseAtConstruction(
-		adapter: LogPersistenceAdapter,
-	): Promise<void> {
+	async function payOwedBase(): Promise<void> {
+		if (!baseOwed) return;
+		baseOwed = false;
 		try {
 			logTip = freshLogTip(logTip);
-			await adapter.compactLog(await dumpForLog(), logSeq);
-		} catch (e) {
+			await logAdapter!.compactLog(await dumpForLog(), logSeq);
+		} catch {
 			compactionNeeded = true;
-			console.error(
-				'webevm: could not write the base dump of the persistence log at startup; the node runs, and the next block or cheat writes it (or fails if the store still cannot be written).',
-				e,
-			);
 		}
 	}
 
@@ -4674,6 +4696,11 @@ export async function createNodeWithInternals(
 	 */
 	async function flushLog(changed: boolean): Promise<void> {
 		if (logAdapter === undefined) return;
+		// A change made while the store's base dump is still owed (one
+		// `payOwedBase` did not precede: a `loadState`, a revert, a failure) is
+		// written as a base dump covering it, never appended. A job that changed
+		// nothing leaves it owed, and writes nothing.
+		if (baseOwed && changed) compactionNeeded = true;
 		if (compactionNeeded) {
 			if (!changed && compactionFailedOnRead) return;
 			try {
@@ -4749,6 +4776,8 @@ export async function createNodeWithInternals(
 	 */
 	async function compactIfDue(min: number): Promise<void> {
 		if (logAdapter === undefined) return;
+		// Nothing changed since the store was opened: nothing to write.
+		if (baseOwed && !compactionNeeded) return;
 		if (compactionNeeded) {
 			await (
 				await compactNow()
@@ -4813,6 +4842,9 @@ export async function createNodeWithInternals(
 		if (needed) logTip = freshLogTip(logTip);
 		const state = await dumpForLog();
 		compactionNeeded = false;
+		// This base dump replaces whatever the store held, so it is no longer owed
+		// (and if its write fails, `compactionNeeded` comes back instead).
+		baseOwed = false;
 		recordsSinceCompaction = 0;
 		if (idleTimer !== undefined) clearTimeout(idleTimer);
 		idleTimer = undefined;
@@ -4945,6 +4977,10 @@ export async function createNodeWithInternals(
 					`${args.method}: its parameters cannot be persisted (${(e as Error)?.message ?? e})`,
 				);
 			}
+			// The store's base dump, if it is owed, goes before the cheat's change
+			// (and its record after it). A cheat that then refuses its parameters
+			// has had the base dump written for nothing, which is harmless.
+			await payOwedBase();
 		}
 		let out: unknown;
 		try {

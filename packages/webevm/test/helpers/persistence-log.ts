@@ -775,6 +775,17 @@ async function runLegacyChecks(
 			createIndexedDBPersistence({db}),
 			none,
 		);
+		// That load only read, so the store is exactly what 0.10.0 wrote: the
+		// same untagged record, no log record beside it...
+		const untouchedByReader =
+			JSON.stringify(await getRaw(db)) === JSON.stringify(fixture) &&
+			(await createIndexedDBPersistence({db}).loadLog())?.records.length === 0;
+		// ...and it loads again, the same chain.
+		const reloadedDiff = await reloadDiff(
+			reference,
+			createIndexedDBPersistence({db}),
+			none,
+		);
 		await reference.dispose();
 		const b = await node(createIndexedDBPersistence({db}), none);
 		const roundTrip = firstDifference(fixture, await b.dumpState());
@@ -795,6 +806,8 @@ async function runLegacyChecks(
 		return {
 			fixtureBlocks: fixture.blocks.length,
 			loadedDiff,
+			untouchedByReader,
+			reloadedDiff,
 			roundTrip,
 			continuedDiff,
 			retagged: (stored as any)?.log?.covers !== undefined,
@@ -878,6 +891,8 @@ async function runLegacyChecks(
 	})();
 
 	// Another chain id's base: a fresh genesis, as the whole-dump path does.
+	// Opening it to read leaves it as it was (a node of that chain still
+	// restores it); the first change writes this chain's genesis in its place.
 	const chainIdMismatch = await (async () => {
 		const mem = new MemoryLog();
 		const a = await node(mem);
@@ -887,13 +902,25 @@ async function runLegacyChecks(
 			steps.slice(0, 2),
 		);
 		await a.dispose();
+		const saved = mem.durable();
+		const otherChainSeq = mem.records[mem.records.length - 1]?.seq;
+		const reader = await node(mem, {chainId: 1337});
+		const head = await reader.request({method: 'eth_blockNumber', params: []});
+		await reader.dispose();
+		const untouchedByReader = mem.durable() === saved;
+		const original = await reloadDiff(a, mem.fork());
 		const b = await node(mem, {chainId: 1337});
-		const head = await b.request({method: 'eth_blockNumber', params: []});
+		await b.mine();
+		const diff = await reloadDiff(b, mem.fork(), {chainId: 1337});
 		await b.dispose();
 		return {
 			head,
+			untouchedByReader,
+			original,
 			baseChainId: mem.base?.chainId,
-			recordsLeft: mem.records.length,
+			coversOtherChain: mem.covers === otherChainSeq,
+			records: mem.records.map((r) => r.kind),
+			diff,
 		};
 	})();
 
@@ -977,12 +1004,15 @@ async function runConcurrencyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
 		const mem = new MemoryLog({compactEvery: 2});
 		const a = await node(mem);
 		let open!: () => void;
-		mem.compactGate = new Promise<void>((r) => (open = r));
-		for (let i = 0; i < 2; i++)
+		for (let i = 0; i < 2; i++) {
+			// Held from the second transaction on: the first writes the genesis
+			// base dump the store is owed, before its record.
+			if (i === 1) mem.compactGate = new Promise<void>((r) => (open = r));
 			await a.request({
 				method: 'eth_sendRawTransactionSync',
 				params: [await signedTransfer(i, 1n)],
 			});
+		}
 		// The policy's base dump is now being written, and held.
 		for (
 			let i = 0;
@@ -1076,14 +1106,15 @@ async function runPolicyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
 			compactWhenIdle: {afterMs: 40, minRecords: 3},
 		});
 		const a = await node(mem);
-		const start = compactions(mem);
 		let nonce = 0;
 		const send = async () =>
 			a.request({
 				method: 'eth_sendRawTransactionSync',
 				params: [await signedTransfer(nonce++, 1n)],
 			});
+		// The first transaction writes the genesis base dump the store is owed.
 		await send();
+		const start = compactions(mem);
 		await send();
 		await sleep(150);
 		const belowMin = compactions(mem) - start;

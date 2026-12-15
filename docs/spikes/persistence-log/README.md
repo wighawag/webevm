@@ -38,7 +38,7 @@ All in real Chromium (and WebKit, which the suite also runs), on both engines wh
 | Every method the node answers | `more.everyMethod`: each `case` label of `src/node.ts` (read by the spec, so a new method is reported untested) called once and reloaded; each of the 13 state cheat names leaves a record under its own name |
 | The default consumer configuration | `more.bareOptions`: no stateHistory, recover mode, no blockEnv, a reload after every step |
 | A change no record describes: a batch failing after a tx executed, `evm_setAccount` failing half way, `loadState` failing part way | `more.failurePaths`: each compacts instead of appending, and reloads exactly |
-| A store that cannot be written | `more.storageFailure`: append and compaction both failing (the tx fails, reads resolve and do not retry, the next tx writes the base dump); the first write failing at startup (the node starts); an untagged base dump that cannot be rewritten (no record appended over it) |
+| A store that cannot be written | `more.storageFailure`: append and compaction both failing (the tx fails, reads resolve and do not retry, the next tx writes the base dump); the owed base dump failing at the first transaction (the same request writes one covering its block); an untagged base dump that cannot be rewritten (no record appended over it) |
 | A receipt field added or keys reordered by a later release | `more.digest`: the digest is over an explicit tuple; gas, status and logs still change it |
 | `computeStateRoot` toggled between runs | `more.rootToggle`, both ways |
 | `dispose` then clearing the store | `more.dispose`: `dispose` waits for the compaction being written |

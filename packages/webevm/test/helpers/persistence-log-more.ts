@@ -4,7 +4,7 @@
  * called once and reloaded, the bare-options configuration, the failure paths
  * that compact instead of appending, a store that cannot be written, the
  * receipts digest, `computeStateRoot` toggled, `dispose`, compaction that
- * cannot stall, and two writers on one store.
+ * cannot stall, two writers on one store, and opening a store writing nothing.
  */
 import {
 	createNode,
@@ -351,9 +351,10 @@ export async function runMorePersistenceLogChecks(
 				diff,
 			};
 		})();
-		// The base dump a fresh store needs cannot be written at startup: the
-		// node still starts, and its first transaction writes the base dump rather
-		// than appending over nothing.
+		// The base dump a fresh store is owed cannot be written (opening the
+		// store writes nothing; the first transaction tries, before its block):
+		// the transaction still mines, and its request writes a base dump
+		// covering the block rather than appending over nothing.
 		const startup = await (async () => {
 			const mem = new MemoryLog();
 			mem.failCompactions = 1;
@@ -368,8 +369,9 @@ export async function runMorePersistenceLogChecks(
 			await a.dispose();
 			return {startCalls, calls, diff};
 		})();
-		// An UNTAGGED base dump (0.10.0's) that cannot be rewritten tagged at
-		// startup: no record may be appended over it (a later load would drop it).
+		// An UNTAGGED base dump (0.10.0's) that cannot be rewritten tagged before
+		// the first change: no record may be appended over it (a later load would
+		// drop it).
 		const untagged = await (async () => {
 			const donor = await node(undefined);
 			await donor.request({
@@ -492,11 +494,13 @@ export async function runMorePersistenceLogChecks(
 		const mem = new MemoryLog({compactEvery: 2});
 		const a = await node(mem);
 		let open!: () => void;
-		mem.compactGate = new Promise<void>((r) => (open = r));
+		// The first transaction writes the genesis base dump the store is owed;
+		// the policy's compaction after the second is the one held.
 		await a.request({
 			method: 'eth_sendRawTransactionSync',
 			params: [await signed(0)],
 		});
+		mem.compactGate = new Promise<void>((r) => (open = r));
 		await a.request({
 			method: 'eth_sendRawTransactionSync',
 			params: [await signed(1)],
@@ -626,7 +630,8 @@ export async function runMorePersistenceLogChecks(
 	}
 
 	// ---- a base dump that replaces the chain starts a new record chain ----
-	// Two nodes on one store, in step. A replaces its chain (a `loadState` of a
+	// Two nodes on one store, in step (B opens it once A has written to it, so
+	// B restores A's chain and its tip). A replaces its chain (a `loadState` of a
 	// foreign dump, or a revert); B then issues a cheat, whose record names the
 	// OLD tip. Had A's base dump kept that tip, the reload would accept B's cheat
 	// on A's replaced chain: a chain neither had. It must be refused; without
@@ -648,13 +653,12 @@ export async function runMorePersistenceLogChecks(
 			const name = `${db}-replaced-tip-${how}-${cheatFromB}`;
 			await createIndexedDBPersistence({db: name}).clear();
 			const a = await node(createIndexedDBPersistence({db: name}));
-			if (how === 'evm_revert') {
+			if (how === 'evm_revert')
 				await a.request({method: 'evm_snapshot', params: []});
-				await a.request({
-					method: 'eth_sendRawTransactionSync',
-					params: [await signed(0)],
-				});
-			}
+			await a.request({
+				method: 'eth_sendRawTransactionSync',
+				params: [await signed(0)],
+			});
 			const b = await node(createIndexedDBPersistence({db: name}));
 			if (how === 'loadState') await a.loadState(foreign);
 			else await a.request({method: 'evm_revert', params: ['0x0']});
@@ -681,6 +685,41 @@ export async function runMorePersistenceLogChecks(
 				};
 			}
 		}
+
+	// B opened the store while it was EMPTY, so it owes its own genesis base
+	// dump: its first change writes it, replacing A's loaded chain, and the
+	// store holds B's chain exactly (one writer's chain, never a mix).
+	{
+		const name = `${db}-replaced-tip-owed`;
+		await createIndexedDBPersistence({db: name}).clear();
+		const a = await node(createIndexedDBPersistence({db: name}));
+		const b = await node(createIndexedDBPersistence({db: name}));
+		await a.loadState(foreign);
+		await b.request({method: 'evm_setBalance', params: [ADDR, '0x77']});
+		const fpB = await fingerprint(b, {historyBlocks: 16});
+		await a.dispose();
+		await b.dispose();
+		try {
+			const c = await node(createIndexedDBPersistence({db: name}));
+			const diffFromB = firstDifference(
+				fpB,
+				await fingerprint(c, {historyBlocks: 16}),
+			);
+			await c.dispose();
+			replacedTip['b opened the empty store'] = {loaded: true, diffFromB};
+		} catch (e) {
+			replacedTip['b opened the empty store'] = {
+				loaded: false,
+				message: String((e as Error)?.message ?? e).slice(0, 120),
+			};
+		}
+	}
+
+	const openWritesNothing = await runOpenWritesNothingChecks(
+		node,
+		reloadDiff,
+		db,
+	);
 
 	// ---- the old whole-dump IndexedDB adapter still reloads exactly ----
 	const wholeDumpAdapter = await (async () => {
@@ -751,6 +790,7 @@ export async function runMorePersistenceLogChecks(
 	})();
 
 	return {
+		openWritesNothing,
 		replacedTip,
 		recovery,
 		everyMethod,
@@ -763,5 +803,244 @@ export async function runMorePersistenceLogChecks(
 		noStall,
 		twoWriters,
 		wholeDumpAdapter,
+	};
+}
+
+/**
+ * OPENING A STORE WRITES NOTHING (0.11.1, ADR 0019's amendment). A node that
+ * only reads, then disposes, leaves the store exactly as it found it, so a later
+ * node with other genesis options builds its own genesis (0.11.0 wrote the
+ * genesis base dump in `createNode`, and an app's restore probe fixed an
+ * unfunded genesis for every later node). The base dump is written by the
+ * first change, BEFORE that change's record; a crash between the two leaves
+ * the base dump, and a crash during it leaves the store as it was.
+ */
+async function runOpenWritesNothingChecks(
+	node: NodeFactory,
+	reloadDiff: ReloadDiff,
+	db: string,
+) {
+	const FUNDED = '0x00000000000000000000000000000000000f00d5';
+	const fundedElsewhere: NodeOptions = {
+		initialBalances: {[FUNDED]: 0x1234n},
+	};
+	// Every kind of read, a snapshot and a dump included.
+	async function reads(n: SlimNode): Promise<void> {
+		await n.request({method: 'eth_blockNumber', params: []});
+		await n.request({
+			method: 'eth_getBalance',
+			params: [account.address, 'latest'],
+		});
+		await n.request({
+			method: 'eth_call',
+			params: [{from: account.address, to: ADDR, data: '0x'}, 'latest'],
+		});
+		await n.request({
+			method: 'eth_estimateGas',
+			params: [{from: account.address, to: ADDR, value: '0x1'}],
+		});
+		await n.request({
+			method: 'eth_getBlockByNumber',
+			params: ['latest', true],
+		});
+		await n.request({method: 'evm_snapshot', params: []});
+		await n.dumpState();
+	}
+	const balanceOf = async (n: SlimNode, who: string) =>
+		n.request({method: 'eth_getBalance', params: [who, 'latest']});
+
+	// An empty store: read, then dispose with a read still queued.
+	const emptyStore = await (async () => {
+		const mem = new MemoryLog();
+		const a = await node(mem);
+		await reads(a);
+		const queued = a.request({method: 'eth_blockNumber', params: []});
+		await a.dispose();
+		await queued;
+		const calls = [...mem.calls];
+		const empty = mem.base === null && mem.records.length === 0;
+		const b = await node(mem, fundedElsewhere);
+		const ownGenesis = await balanceOf(b, FUNDED);
+		await b.dispose();
+		return {calls, empty, ownGenesis};
+	})();
+
+	// The same on the real IndexedDB adapter.
+	const emptyIndexedDB = await (async () => {
+		const name = `${db}-open-writes-nothing`;
+		const adapter = createIndexedDBPersistence({db: name});
+		await adapter.clear();
+		const a = await node(createIndexedDBPersistence({db: name}));
+		await reads(a);
+		await a.dispose();
+		const stored = await adapter.loadLog();
+		const b = await node(
+			createIndexedDBPersistence({db: name}),
+			fundedElsewhere,
+		);
+		const ownGenesis = await balanceOf(b, FUNDED);
+		await b.dispose();
+		return {stored, ownGenesis};
+	})();
+
+	// The first change writes the base dump (the state as the node opened it),
+	// then its own record; the reload is exact.
+	const firstChange: Record<string, unknown> = {};
+	for (const kind of ['block', 'cheat'] as const) {
+		const mem = new MemoryLog();
+		const a = await node(mem);
+		await reads(a);
+		if (kind === 'block')
+			await a.request({
+				method: 'eth_sendRawTransactionSync',
+				params: [await signed(0)],
+			});
+		else await a.request({method: 'evm_setBalance', params: [ADDR, '0x77']});
+		firstChange[kind] = {
+			calls: [...mem.calls],
+			baseBlocks: mem.base?.blocks.length,
+			covers: mem.covers,
+			records: mem.records.map((r) => `${r.kind} ${r.seq}`),
+			diff: await reloadDiff(a, mem.fork()),
+		};
+		await a.dispose();
+	}
+
+	// Interval mining: the first block the timer mines writes it.
+	const interval = await (async () => {
+		const mem = new MemoryLog();
+		const extra: NodeOptions = {
+			miningConfig: {type: 'interval', intervalMs: 40},
+		};
+		const a = await node(mem, extra);
+		await sleep(150);
+		await a.dispose();
+		await a.request({method: 'eth_blockNumber', params: []});
+		return {
+			firstCalls: mem.calls.slice(0, 3),
+			diff: await reloadDiff(a, mem.fork()),
+		};
+	})();
+
+	// A `loadState` first: one base dump, of the loaded chain.
+	const loadStateFirst = await (async () => {
+		const donor = await node(undefined);
+		await donor.request({method: 'evm_setBalance', params: [ADDR, '0x99']});
+		await donor.request({
+			method: 'eth_sendRawTransactionSync',
+			params: [await signed(0)],
+		});
+		const dump = await donor.dumpState();
+		await donor.dispose();
+		const mem = new MemoryLog();
+		const a = await node(mem);
+		await a.loadState(dump);
+		const calls = [...mem.calls];
+		const diff = await reloadDiff(a, mem.fork());
+		await a.dispose();
+		return {calls, diff};
+	})();
+
+	// A snapshot taken on the unwritten store, then a cheat (which writes the
+	// base dump, then its record), then the revert: the store gets the reverted
+	// chain as a base dump of its own, the cheat it undid nowhere.
+	const revertFirst = await (async () => {
+		const mem = new MemoryLog();
+		const a = await node(mem);
+		const id = await a.request({method: 'evm_snapshot', params: []});
+		await a.request({method: 'evm_setBalance', params: [ADDR, '0x77']});
+		await a.request({method: 'evm_revert', params: [id]});
+		const calls = [...mem.calls];
+		const diff = await reloadDiff(a, mem.fork());
+		await a.dispose();
+		return {calls, diff};
+	})();
+
+	// A crash between the base dump and the first record: the request never
+	// resolves, the base dump is durable, and a reload is the chain as opened.
+	const crashBeforeRecord = await (async () => {
+		const mem = new MemoryLog();
+		const a = await node(mem);
+		const before = await fingerprint(a, {historyBlocks: 16});
+		mem.crash = {at: 'append', keep: 0};
+		let resolved = false;
+		void a
+			.request({
+				method: 'eth_sendRawTransactionSync',
+				params: [await signed(0)],
+			})
+			.then(() => (resolved = true));
+		await sleep(50);
+		return {
+			resolved,
+			calls: [...mem.calls],
+			baseWritten: mem.base !== null && mem.covers === 0,
+			records: mem.records.length,
+			diff: await reloadDiff(before, mem.fork()),
+		};
+	})();
+
+	// A crash DURING that base dump: the store is still empty, so a reload
+	// builds the genesis again (pinned here, so it is the same one).
+	const crashDuringBase = await (async () => {
+		const pinned: NodeOptions = {genesisTimestamp: 1_700_000_000n};
+		const mem = new MemoryLog();
+		const a = await node(mem, pinned);
+		const before = await fingerprint(a, {historyBlocks: 16});
+		mem.crash = {at: 'compact'};
+		let resolved = false;
+		void a
+			.request({method: 'evm_setBalance', params: [ADDR, '0x77']})
+			.then(() => (resolved = true));
+		await sleep(50);
+		return {
+			resolved,
+			empty: mem.base === null && mem.records.length === 0,
+			diff: await reloadDiff(before, mem.fork(), pinned),
+		};
+	})();
+
+	// The owed base dump starts a NEW record chain (a fresh tip). W and Z open
+	// one empty store; W writes its base dump and a block; Z, with other
+	// genesis balances, then writes its own base dump (covering nothing, so W's
+	// record stays) and dies before its record lands. W's record must not
+	// replay onto Z's genesis: refused at the record chain.
+	const freshTip = await (async () => {
+		const mem = new MemoryLog();
+		const w = await node(mem);
+		const z = await node(mem, {
+			initialBalances: {
+				[account.address]: 10n ** 24n,
+				[account2.address]: 10n ** 24n,
+				[FUNDED]: 0x1234n,
+			},
+		});
+		await w.request({
+			method: 'eth_sendRawTransactionSync',
+			params: [await signed(0)],
+		});
+		await w.dispose();
+		mem.crash = {at: 'append', keep: 0};
+		void z.request({method: 'evm_setBalance', params: [ADDR, '0x77']});
+		await sleep(50);
+		const calls = [...mem.calls];
+		let message = 'DID NOT REFUSE';
+		await node(mem.fork()).then(
+			(n) => n.dispose(),
+			(e) => (message = String(e?.message ?? e).slice(0, 160)),
+		);
+		return {calls, message};
+	})();
+
+	return {
+		freshTip,
+		emptyStore,
+		emptyIndexedDB,
+		firstChange,
+		interval,
+		loadStateFirst,
+		revertFirst,
+		crashBeforeRecord,
+		crashDuringBase,
 	};
 }

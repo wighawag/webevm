@@ -153,6 +153,9 @@ export function assertPersistenceLog(c: Record<string, any>, engine: string) {
 		roundTrip: undefined,
 		continuedDiff: undefined,
 		retagged: true,
+		// A node that only read it left it untagged, and it loads again.
+		untouchedByReader: true,
+		reloadedDiff: undefined,
 	});
 	expect(l.consumerAdapter.diff).toBeUndefined();
 	expect(l.consumerAdapter.saves).toBe(l.consumerAdapter.head);
@@ -160,10 +163,17 @@ export function assertPersistenceLog(c: Record<string, any>, engine: string) {
 	expect(l.saveThenLog).toEqual({diff: undefined, wholeLoad: undefined});
 	expect(l.loadMethod.withTail).toMatch(/only a node can replay/);
 	expect(l.loadMethod.wholeDiff).toBeUndefined();
+	// Another chain's base: a node that only reads leaves it (that chain still
+	// reloads); the first block writes this chain's genesis over it, covering
+	// its records, then the block's record.
 	expect(l.chainIdMismatch).toEqual({
 		head: '0x0',
+		untouchedByReader: true,
+		original: undefined,
 		baseChainId: 1337,
-		recordsLeft: 0,
+		coversOtherChain: true,
+		records: ['block'],
+		diff: undefined,
 	});
 	expect(l.hardforkMismatch.message).toMatch(/hardfork/);
 	expect(l.hardforkMismatch.untouched).toBe(true);
@@ -238,13 +248,14 @@ function assertMore(m: Record<string, any>) {
 	expect(f.setAccountHalf.error).not.toBe('DID NOT FAIL');
 	expect(f.setAccountHalf.balance).toBe('0x55');
 	expect(f.loadStatePart.error).not.toBe('DID NOT FAIL');
-	for (const name of ['batch', 'setAccountHalf', 'loadStatePart']) {
-		expect({name, calls: f[name].calls}).toEqual({
-			name,
-			calls: [expect.stringMatching(/^compact \d+$/)],
-		});
+	// On a store still owed its base dump, a block or a cheat writes it first
+	// ('compact 0'), and the failure then compacts over it; a `loadState`
+	// writes one base dump. Never an append.
+	expect(f.batch.calls).toEqual(['compact 0', 'compact 0']);
+	expect(f.setAccountHalf.calls).toEqual(['compact 0', 'compact 0']);
+	expect(f.loadStatePart.calls).toEqual(['compact 0']);
+	for (const name of ['batch', 'setAccountHalf', 'loadStatePart'])
 		expect({name, diff: f[name].diff}).toEqual({name, diff: undefined});
-	}
 
 	// A store that cannot be written fails what needs it durable, not reads,
 	// not startup, and never appends over a base dump that does not cover what
@@ -259,7 +270,9 @@ function assertMore(m: Record<string, any>) {
 	expect(s.reads.secondRead).toEqual([]);
 	expect(s.reads.nextTx).toEqual([expect.stringMatching(/^compact \d+$/)]);
 	expect(s.reads.diff).toBeUndefined();
-	expect(s.startup.startCalls).toEqual(['load', 'compact 0', 'compact failed']);
+	// Opening the store writes nothing; the first transaction's base dump
+	// fails, and the same request compacts over its block instead.
+	expect(s.startup.startCalls).toEqual(['load']);
 	expect(s.startup.calls).toEqual([
 		'load',
 		'compact 0',
@@ -324,12 +337,77 @@ function assertMore(m: Record<string, any>) {
 			diffFromA: undefined,
 		});
 	}
+	// B opened the store EMPTY, so its first change writes its own base dump
+	// over A's loaded chain: B's chain loads, exactly.
+	expect(m.replacedTip['b opened the empty store']).toEqual({
+		loaded: true,
+		diffFromB: undefined,
+	});
+	assertOpenWritesNothing(m.openWritesNothing);
 	// The recovery recipe: a refused chain comes back as its base dump.
 	expect(m.recovery.refused).toMatch(/refusing to load the saved chain/);
 	expect(m.recovery.recordsDropped).toBeGreaterThan(0);
 	expect(m.recovery.head).toBe(m.recovery.baseHead);
 	// The old whole-dump IndexedDB adapter still reloads exactly.
 	expect(m.wholeDumpAdapter).toEqual({diff: undefined});
+}
+
+/** helpers/persistence-log-more.ts, `runOpenWritesNothingChecks` (0.11.1). */
+function assertOpenWritesNothing(o: Record<string, any>) {
+	// Read, dispose: nothing written, and the next node builds its own genesis.
+	expect(o.emptyStore).toEqual({
+		calls: ['load'],
+		empty: true,
+		ownGenesis: '0x1234',
+	});
+	expect(o.emptyIndexedDB).toEqual({stored: null, ownGenesis: '0x1234'});
+	// The first change: the base dump as opened, then the change's record.
+	for (const kind of ['block', 'cheat'])
+		expect({kind, ...o.firstChange[kind]}).toEqual({
+			kind,
+			calls: ['load', 'compact 0', 'append 1'],
+			baseBlocks: 1,
+			covers: 0,
+			records: [`${kind} 1`],
+			diff: undefined,
+		});
+	expect(o.interval).toEqual({
+		firstCalls: ['load', 'compact 0', 'append 1'],
+		diff: undefined,
+	});
+	expect(o.loadStateFirst).toEqual({
+		calls: ['load', 'compact 0'],
+		diff: undefined,
+	});
+	expect(o.revertFirst).toEqual({
+		calls: ['load', 'compact 0', 'append 1', 'compact 1'],
+		diff: undefined,
+	});
+	// A crash between the base dump and the record: the chain as opened.
+	expect(o.crashBeforeRecord).toEqual({
+		resolved: false,
+		calls: ['load', 'compact 0', 'append 1'],
+		baseWritten: true,
+		records: 0,
+		diff: undefined,
+	});
+	// The owed base dump starts a new record chain: a record another node wrote
+	// on its own base dump does not follow it.
+	expect(o.freshTip.calls).toEqual([
+		'load',
+		'load',
+		'compact 0',
+		'append 1',
+		'compact 0',
+		'append 1',
+	]);
+	expect(o.freshTip.message).toMatch(/does not follow the record before it/);
+	// A crash during the base dump: the store as it was.
+	expect(o.crashDuringBase).toEqual({
+		resolved: false,
+		empty: true,
+		diff: undefined,
+	});
 }
 
 /** The cross-engine half, run on the revm cut only. */
