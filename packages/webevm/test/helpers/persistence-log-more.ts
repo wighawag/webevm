@@ -10,9 +10,9 @@ import {
 	createNode,
 	createIndexedDBPersistence,
 	type NodeOptions,
-	type SerializedReceipt,
 	type SlimNode,
 } from '../../src/index.js';
+import type {SerializedReceipt} from '../../src/types.js';
 import {receiptsDigest} from '../../src/node.js';
 import {
 	MemoryLog,

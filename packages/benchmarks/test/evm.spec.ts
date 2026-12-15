@@ -109,12 +109,13 @@ const collected: Record<string, unknown>[] = [];
  *
  * RE-PINNED THIRTY-ONE TIMES SINCE. Most recent first:
  *
- * 455.6 -> 461.3 KB raw / 137.6 -> 139.6 KB gzip, by `persistence-log`
+ * 455.6 -> 462.9 KB raw / 137.6 -> 140.2 KB gzip, by `persistence-log`
  * (ADR 0019): persistence saves one record per block over a base dump instead
- * of the whole dump after every block. The 5.7 KB is the log in `src/node.ts`
- * (the block and cheat records, the replay under each block's recorded
- * environment with its three witnesses and its refusals' prose, the flush and
- * the compaction policy) and the IndexedDB adapter's log half in
+ * of the whole dump after every block. The 7.3 KB is the log in `src/node.ts`
+ * (the block and cheat records and their chain digest, the replay under each
+ * block's recorded environment with its witnesses and its refusals' prose, the
+ * flush, the compaction policy and the unfolded history the base dump carries)
+ * and the IndexedDB adapter's log half in
  * `src/persistence.ts` (`loadLog` / `appendLog` / `compactLog`, the tagged base
  * dump, `clear`). In the CORE graph because persistence is a `createNode`
  * option and `createIndexedDBPersistence` is exported from the default entry; a
@@ -530,7 +531,7 @@ const collected: Record<string, unknown>[] = [];
  * read 424.7. Run `pnpm build` before trusting this test, which is why the repo's
  * `verify` is `format:check && build && test`, in that order.
  */
-const DEFAULT_ENTRY_BASELINE = {rawKB: 461.3, gzipKB: 139.6};
+const DEFAULT_ENTRY_BASELINE = {rawKB: 462.9, gzipKB: 140.2};
 const GZIP_SLACK = 1.01;
 
 // Build + serve once for the whole file (the cut contains all backends).

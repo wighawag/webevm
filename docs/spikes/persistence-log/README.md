@@ -34,55 +34,69 @@ All in real Chromium (and WebKit, which the suite also runs), on both engines wh
 | The compaction policy | `policy.byCount`, `policy.deferredOverCheats` (no compaction between a cheat and the next block), `policy.whenIdle` (not below `minRecords`, once at it, none after `dispose`) |
 | A replay delivering console-log entries again | `console-log-node.spec.ts` / `revm-…`, `reload.replayedEntries` |
 | A read changing what a later block does (a replay runs no reads) | `readLeak`: an `eth_call` on an empty account, then a tx; the account survives and the reload diff is empty |
+| A read changing what a later block does, for the whole class (plain, estimate, fill, reverted, out of gas, CREATE, SELFDESTRUCT with value and in a constructor, precompile 0x03, an empty account with and without value, transient storage, a historical read, state and stateDiff overrides, a read then `evm_setStorageAt`, a read then `evm_revert`) | `read-purity.spec.ts` / `revm-read-purity.spec.ts`: one deterministic chain with no reads, with each shape alone, and with all, byte for byte (blocks, receipts, logs, dump, root); 10 of the 17 shapes fail on the default engine without the engine fix. The conformance battery carries the guard too |
+| Every method the node answers | `more.everyMethod`: each `case` label of `src/node.ts` (read by the spec, so a new method is reported untested) called once and reloaded; each of the 13 state cheat names leaves a record under its own name |
+| The default consumer configuration | `more.bareOptions`: no stateHistory, recover mode, no blockEnv, a reload after every step |
+| A change no record describes: a batch failing after a tx executed, `evm_setAccount` failing half way, `loadState` failing part way | `more.failurePaths`: each compacts instead of appending, and reloads exactly |
+| A store that cannot be written | `more.storageFailure`: append and compaction both failing (the tx fails, reads resolve and do not retry, the next tx writes the base dump); the first write failing at startup (the node starts); an untagged base dump that cannot be rewritten (no record appended over it) |
+| A receipt field added or keys reordered by a later release | `more.digest`: the digest is over an explicit tuple; gas, status and logs still change it |
+| `computeStateRoot` toggled between runs | `more.rootToggle`, both ways |
+| `dispose` then clearing the store | `more.dispose`: `dispose` waits for the compaction being written |
+| Compaction stalling | `more.noStall`: txs and cheats issued without awaiting; a session ending on a cheat |
+| Two writers on one store | `more.twoWriters`: one writer's complete chain loads exactly; a mix is refused (records are chained, since a header commits to no transactions) |
+| A chain webevm 0.10.0 wrote | `legacy.currentRelease`: `test/fixtures/dump-0.10.0.json`, produced by 0.10.0's own source, written with its IndexedDB calls, loaded, round-tripped byte for byte, carried on, reloaded |
+| The recovery recipe for a refused chain | `more.recovery`; and the old whole-dump adapter (`{log: false}`) reloading exactly, `more.wholeDumpAdapter` |
 | stateHistory reads in the window across a reload | every diff above (point reads at every block of a 16-block window, and the undo log byte for byte) |
 
-Found while building it: the default engine left a read's EIP-161 touched set behind, so an `eth_call` on an empty account made the next transaction delete it (state and root changed by a read), and a read also changed the ORDER in which the next block recorded its undo-log keys. Both made a replayed chain differ from the live one; the engine now cleans its journal after a read as it did before one (`src/engine.ts`, `readLeak`).
+Found while building it: the default engine left a read's EIP-161 touched set behind (an `eth_call` on an empty account made the next transaction delete it) and its original-storage cache (the next transaction's SSTORE priced against a stale original after a historical read, an override, or a read then a cheat or a revert). Both made a replayed chain differ from the live one; the engine now resets both after a read as it did before one (`src/engine.ts`). The first version of this work tested one shape of it; the review asked for the class, which is `read-purity.spec.ts`. The two-writers test then found that records must be chained: a header commits to no transactions, so a mixed log replayed silently.
 
 ## What it costs
 
 `persistence-cost.spec.ts` / `revm-persistence-cost.spec.ts` (helpers/persistence-cost.ts): three nodes build the same chain, one transaction per block, each carrying 1 KB of calldata that it emits as a log (about 9.3 KB of dump per block), with persistence off, with the log, and with the whole dump after every block (`createIndexedDBPersistence({log: false})`, what every block cost before). Median of the last 20 `eth_sendRawTransactionSync` calls at each height. Headless Chromium on the dev machine; 6x is DevTools CPU throttling (`PERSISTENCE_COST_THROTTLE=6`), the spike's rough phone. Run with `PERSISTENCE_COST_BLOCKS=2000` (desktop) and `=1000` (6x).
 
+Measured after the review fixes (records chained, digest over an explicit tuple), 2026-12-15.
+
 ### Per transaction (ms), desktop
 
 | blocks (dump) | default: none | default: log | default: whole dump | revm: none | revm: log | revm: whole dump |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 (0.9 MB) | 1.0 | 1.0 | 1.6 | 0.4 | 0.6 | 1.3 |
-| 400 (3.7 MB) | 0.8 | 1.0 | 3.5 | 0.4 | 0.6 | 3.1 |
-| 1000 (9.4 MB) | 0.7 | 0.9 | 9.9 | 0.4 | 0.6 | 9.2 |
-| 2000 (18.7 MB) | 0.7 | 0.9 | 21.8 | 0.4 | 0.6 | 20.9 |
+| 100 (0.9 MB) | 0.9 | 1.0 | 1.6 | 0.5 | 0.7 | 1.3 |
+| 400 (3.7 MB) | 0.8 | 1.0 | 3.4 | 0.4 | 0.7 | 3.2 |
+| 1000 (9.4 MB) | 0.7 | 1.0 | 11.3 | 0.4 | 0.7 | 10.8 |
+| 2000 (18.7 MB) | 0.7 | 1.0 | 21.7 | 0.4 | 0.7 | 21.1 |
 
 ### Per transaction (ms), 6x throttled
 
 | blocks (dump) | default: none | default: log | default: whole dump | revm: none | revm: log | revm: whole dump |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 (0.9 MB) | 6.1 | 6.7 | 11.1 | 2.8 | 4.4 | 8.4 |
-| 400 (3.7 MB) | 4.7 | 7.0 | 21.7 | 2.7 | 4.0 | 19.3 |
-| 1000 (9.4 MB) | 4.3 | 6.5 | 72.6 | 2.6 | 3.9 | 59.9 |
+| 100 (0.9 MB) | 6.3 | 6.8 | 10.7 | 2.8 | 4.5 | 7.8 |
+| 400 (3.7 MB) | 4.8 | 6.7 | 22.0 | 2.6 | 4.2 | 18.8 |
+| 1000 (9.4 MB) | 4.3 | 6.7 | 65.5 | 2.8 | 4.6 | 58.9 |
 
-The log's cost does not move with the chain: its `appendLog` alone is 0.1 ms (desktop) and 0.8 to 1.4 ms (6x) at every height; the rest of its overhead (0.2 ms desktop, 1.3 to 2.2 ms at 6x) is building the record, mostly the receipts digest. The whole dump grows about 1.1 ms per MB per block on desktop (2.2 ms per MB in the spike, which also counted building the dump on a slower page) and about 7 ms per MB at 6x.
+The log's cost does not move with the chain: its `appendLog` alone is 0.1 ms (desktop) and 1.0 to 1.5 ms (6x) at every height; the rest of its overhead (0.2 ms desktop, up to 1.2 ms at 6x) is building the record, its receipts digest and its chain digest. The whole dump grows about 1.1 ms per MB per block on desktop (2.2 ms per MB in the spike, which also counted building the dump on a slower page) and about 6.5 ms per MB at 6x.
 
 ### A compaction (ms), and the whole-dump save it replaces per block
 
 | blocks (dump) | desktop: dump | desktop: write | desktop: whole save | 6x: dump | 6x: write | 6x: whole save |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 (0.9 MB) | 0.1 | 1.8 | 1.0 | 0.6 | 10.5 | 6.1 |
-| 400 (3.7 MB) | 0.6 | 4.9 | 3.7 | 4.6 | 27.4 | 21.5 |
-| 1000 (9.4 MB) | 2.3 | 11.6 | 9.3 | 20.6 | 77.0 | 61.1 |
-| 2000 (18.7 MB) | 0.6 | 24.5 | 21.0 | | | |
+| 100 (0.9 MB) | 0.1 | 1.9 | 1.2 | 0.1 | 12.0 | 6.6 |
+| 400 (3.7 MB) | 0.6 | 4.9 | 3.8 | 3.5 | 27.0 | 17.5 |
+| 1000 (9.4 MB) | 2.3 | 11.5 | 9.7 | 21.4 | 73.9 | 60.0 |
+| 2000 (18.7 MB) | 0.6 | 23.8 | 22.2 | | | |
 
-A compaction is one whole-dump save (the structured clone and the write) plus the truncation, paid once per 256 records at most and usually when idle, off the request path: amortised, 0.05 ms a block at 9 MB on desktop and 0.4 ms at 6x for a count-triggered one.
+(Default engine; revm is within noise of it, the dump being the node's.) A compaction is one whole-dump save (the structured clone and the write) plus the truncation, paid once per 256 records at most and usually when idle, off the request path: amortised, 0.05 ms a block at 9 MB on desktop and 0.4 ms at 6x for a count-triggered one.
 
 ### A reload (ms) against the length of the log it replays, same final chain
 
 | records replayed | default, desktop (2000 blocks) | revm, desktop (2000) | default, 6x (1000) | revm, 6x (1000) |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | 133 | 129 | 348 | 322 |
-| 32 | 119 | 120 | 388 | 356 |
-| 128 | 137 | 133 | 481 | 438 |
-| 256 | 166 | 151 | 689 | 551 |
-| whole chain (2000 / 1000) | 529 | 425 | 1642 | 1244 |
+| 0 | 114 | 120 | 322 | 321 |
+| 32 | 122 | 121 | 379 | 402 |
+| 128 | 145 | 139 | 571 | 490 |
+| 256 | 175 | 165 | 732 | 646 |
+| whole chain (2000 / 1000) | 643 | 533 | 1926 | 1567 |
 
-Replaying costs about 0.2 ms a block on desktop and 1.3 ms (default) / 0.9 ms (revm) at 6x for this block shape, recovery skipped (the record carries the sender); the base dump's `loadState` is the rest. With the default policy a reload replays at most 256 records, usually under 32.
+Replaying costs about 0.25 ms a block on desktop and 1.6 ms (default) / 1.25 ms (revm) at 6x for this block shape, recovery skipped (the record carries the sender); the base dump's `loadState` is the rest. With the default policy a reload replays at most 256 records, usually under 32.
 
 ## Out of scope, noted
 

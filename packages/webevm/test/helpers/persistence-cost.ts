@@ -202,7 +202,13 @@ export async function runPersistenceCost(p: PersistenceCostParams) {
 				compactLog: async () => {},
 			}),
 		);
-		await store.compactLog(await builder.dumpState(), coversSeq);
+		// The base dump's `logTip` is the digest of the record it covers, which
+		// is what the next record names as its `prev`.
+		const next = fullLog.records.find((r) => r.seq === coversSeq + 1);
+		await store.compactLog(
+			{...(await builder.dumpState()), ...(next ? {logTip: next.prev} : {})},
+			coversSeq,
+		);
 		await builder.dispose();
 		await store.appendLog(fullLog.records.filter((r) => r.seq > coversSeq));
 		const t0 = performance.now();

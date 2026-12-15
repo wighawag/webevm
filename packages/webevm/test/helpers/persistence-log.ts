@@ -51,7 +51,7 @@ import {
 } from './persistence-log-scenario.js';
 import {encodeFunctionData, type Hex} from 'viem';
 import {runMorePersistenceLogChecks} from './persistence-log-more.js';
-import release0100Dump from '../fixtures/dump-0.10.0.json';
+import release0100Dump from '../fixtures/dump-0.10.0.json' with {type: 'json'};
 import {counterAbi} from './counter.js';
 
 export interface PersistenceLogParams {

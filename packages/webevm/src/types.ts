@@ -85,7 +85,9 @@ export interface PersistenceAdapter {
  *     record appended after it has a `seq` above `covers`.
  *
  * WHAT THE NODE NEEDS FROM IT:
- *   - each `appendLog` durable before it resolves; a crash may lose the call in
+ *   - each `appendLog` committed before it resolves (as durable as the store's
+ *     own commit: IndexedDB's default survives a reload and a tab or browser
+ *     crash, not necessarily an OS crash); a crash may lose the call in
  *     flight, or a SUFFIX of its records, never a record in the middle;
  *   - `compactLog` replaces the base dump and may then drop the records at or
  *     below `covers`, atomically or in that ORDER: the new base dump must be
