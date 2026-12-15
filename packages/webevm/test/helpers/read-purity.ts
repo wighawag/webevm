@@ -102,124 +102,173 @@ async function rpc(
 ): Promise<any> {
 	return node.request({method, params});
 }
-/** A read's outcome does not matter (some must fail); that it leaves nothing does. */
+/**
+ * Run a read and report how it ended: `ok`, or the start of its error. Some
+ * must fail (a revert, out of gas); the outcomes are PINNED by the spec, so a
+ * read that stops reaching the EVM (a parameter refused before execution)
+ * cannot pass as one that ran.
+ */
 async function read(
 	node: SlimNode,
 	method: string,
 	params: unknown[],
-): Promise<void> {
-	await rpc(node, method, params).catch(() => undefined);
+): Promise<string> {
+	try {
+		await rpc(node, method, params);
+		return 'ok';
+	} catch (e) {
+		return String((e as Error)?.message ?? e).slice(0, 40);
+	}
 }
 
 const from = account.address;
 /** One read shape: a name, and what it does. */
 interface Read {
 	shape: string;
-	run(node: SlimNode): Promise<void>;
+	/** The outcome of each read it makes, in order. */
+	run(node: SlimNode): Promise<string[]>;
 }
 const R = {
 	call: (data: string): Read => ({
 		shape: 'eth_call',
-		run: (n) => read(n, 'eth_call', [{from, to: STORE, data}, 'latest']),
+		run: async (n) => [
+			await read(n, 'eth_call', [{from, to: STORE, data}, 'latest']),
+		],
 	}),
 	estimate: (data: string): Read => ({
 		shape: 'eth_estimateGas',
-		run: (n) => read(n, 'eth_estimateGas', [{from, to: STORE, data}, 'latest']),
+		run: async (n) => [
+			await read(n, 'eth_estimateGas', [{from, to: STORE, data}, 'latest']),
+		],
 	}),
 	fill: (data: string): Read => ({
 		shape: 'eth_fillTransaction',
-		run: (n) => read(n, 'eth_fillTransaction', [{from, to: STORE, data}]),
+		run: async (n) => [
+			await read(n, 'eth_fillTransaction', [{from, to: STORE, data}]),
+		],
 	}),
 	transient: (): Read => ({
 		shape: 'transient storage',
-		run: (n) =>
-			read(n, 'eth_call', [{from, to: TSTORE, data: word(0x42)}, 'latest']),
+		run: async (n) => [
+			await read(n, 'eth_call', [
+				{from, to: TSTORE, data: word(0x42)},
+				'latest',
+			]),
+		],
 	}),
 	create: (): Read => ({
 		shape: 'CREATE',
 		run: async (n) => {
-			await read(n, 'eth_call', [{from, to: CREATOR}, 'latest']);
-			await read(n, 'eth_estimateGas', [{from, to: CREATOR}, 'latest']);
+			const out: string[] = [];
+			out.push(await read(n, 'eth_call', [{from, to: CREATOR}, 'latest']));
+			out.push(
+				await read(n, 'eth_estimateGas', [{from, to: CREATOR}, 'latest']),
+			);
+			return out;
 		},
 	}),
 	selfdestructInConstructor: (): Read => ({
 		shape: 'SELFDESTRUCT in a constructor',
-		run: (n) => read(n, 'eth_call', [{from, to: SD_CREATOR}, 'latest']),
+		run: async (n) => [
+			await read(n, 'eth_call', [{from, to: SD_CREATOR}, 'latest']),
+		],
 	}),
 	selfdestructWithValue: (): Read => ({
 		shape: 'SELFDESTRUCT with value',
-		run: (n) =>
-			read(n, 'eth_call', [{from, to: SELFD, value: '0x1'}, 'latest']),
+		run: async (n) => [
+			await read(n, 'eth_call', [{from, to: SELFD, value: '0x1'}, 'latest']),
+		],
 	}),
 	precompile: (): Read => ({
 		shape: 'precompile 0x03',
-		run: (n) =>
-			read(n, 'eth_call', [{from, to: RIPEMD, data: '0x1234'}, 'latest']),
+		run: async (n) => [
+			await read(n, 'eth_call', [{from, to: RIPEMD, data: '0x1234'}, 'latest']),
+		],
 	}),
 	emptyAccount: (): Read => ({
 		shape: 'an empty account',
-		run: (n) => read(n, 'eth_call', [{from, to: EMPTY1}, 'latest']),
+		run: async (n) => [
+			await read(n, 'eth_call', [{from, to: EMPTY1}, 'latest']),
+		],
 	}),
 	valueToEmpty: (): Read => ({
 		shape: 'value to an empty account',
 		run: async (n) => {
-			await read(n, 'eth_call', [{from, to: EMPTY2, value: '0x5'}, 'latest']);
-			await read(n, 'eth_estimateGas', [
-				{from, to: EMPTY2, value: '0x5'},
-				'latest',
-			]);
+			const out: string[] = [];
+			out.push(
+				await read(n, 'eth_call', [{from, to: EMPTY2, value: '0x5'}, 'latest']),
+			);
+			out.push(
+				await read(n, 'eth_estimateGas', [
+					{from, to: EMPTY2, value: '0x5'},
+					'latest',
+				]),
+			);
+			return out;
 		},
 	}),
 	reverted: (): Read => ({
 		shape: 'a reverted read',
 		run: async (n) => {
-			await read(n, 'eth_call', [{from, to: REVERTER}, 'latest']);
-			await read(n, 'eth_estimateGas', [{from, to: REVERTER}, 'latest']);
+			const out: string[] = [];
+			out.push(await read(n, 'eth_call', [{from, to: REVERTER}, 'latest']));
+			out.push(
+				await read(n, 'eth_estimateGas', [{from, to: REVERTER}, 'latest']),
+			);
+			return out;
 		},
 	}),
+	// `gas` on a read is the EXECUTION budget (the node adds intrinsic gas):
+	// 4,096 starts the call and runs out at its SSTORE.
 	outOfGas: (): Read => ({
 		shape: 'an out-of-gas read',
-		run: (n) =>
-			read(n, 'eth_call', [
-				{from, to: STORE, data: word(3), gas: '0x55f0'},
+		run: async (n) => [
+			await read(n, 'eth_call', [
+				{from, to: STORE, data: word(3), gas: '0x1000'},
 				'latest',
 			]),
+		],
 	}),
 	historical: (k: number): Read => ({
 		shape: 'a historical eth_call',
-		run: (n) =>
-			read(n, 'eth_call', [
+		run: async (n) => [
+			await read(n, 'eth_call', [
 				{from, to: STORE, data: word(11)},
 				'0x' + k.toString(16),
 			]),
+		],
 	}),
 	stateDiff: (): Read => ({
 		shape: 'a stateDiff override',
-		run: (n) =>
-			read(n, 'eth_call', [
+		run: async (n) => [
+			await read(n, 'eth_call', [
 				{from, to: STORE, data: word(1)},
 				'latest',
 				{[STORE]: {stateDiff: {[word(0)]: word(77)}}},
 			]),
+		],
 	}),
 	stateOverride: (): Read => ({
 		shape: 'a state override',
-		run: (n) =>
-			read(n, 'eth_estimateGas', [
+		run: async (n) => [
+			await read(n, 'eth_estimateGas', [
 				{from, to: STORE, data: word(2)},
 				'latest',
 				{[STORE]: {state: {[word(0)]: word(0)}}, [EMPTY1]: {balance: '0x9'}},
 			]),
+		],
 	}),
 	beforeCheat: (): Read => ({
 		shape: 'a read, then evm_setStorageAt',
-		run: (n) =>
-			read(n, 'eth_call', [{from, to: STORE, data: word(6)}, 'latest']),
+		run: async (n) => [
+			await read(n, 'eth_call', [{from, to: STORE, data: word(6)}, 'latest']),
+		],
 	}),
 	beforeRevert: (): Read => ({
 		shape: 'a read, then evm_revert',
-		run: (n) =>
-			read(n, 'eth_call', [{from, to: STORE, data: word(13)}, 'latest']),
+		run: async (n) => [
+			await read(n, 'eth_call', [{from, to: STORE, data: word(13)}, 'latest']),
+		],
 	}),
 };
 
@@ -358,9 +407,10 @@ async function runChain(
 		return rpc(node, 'eth_sendRawTransactionSync', [raw]);
 	};
 	let readsRun = 0;
+	const outcomes: Record<string, string[]> = {};
 	const readIf = async (r: Read) => {
 		if (!keep(r.shape)) return;
-		await r.run(node);
+		(outcomes[r.shape] ??= []).push(...(await r.run(node)));
 		readsRun++;
 	};
 	for (const step of CHAIN) {
@@ -370,7 +420,7 @@ async function runChain(
 	const fp = await fingerprint(node);
 	const engineId = node.engine.id;
 	await node.dispose();
-	return {fp, readsRun, engineId};
+	return {fp, readsRun, outcomes, engineId};
 }
 
 export async function runReadPurityChecks(makeEngine?: EngineFactory) {
@@ -379,12 +429,15 @@ export async function runReadPurityChecks(makeEngine?: EngineFactory) {
 		...new Set(CHAIN.flatMap((s) => s.reads.map((r) => r.shape))),
 		R.beforeRevert().shape,
 	];
-	const byShape: Record<string, {readsRun: number; diff: string | undefined}> =
-		{};
+	const byShape: Record<
+		string,
+		{readsRun: number; outcomes: string[]; diff: string | undefined}
+	> = {};
 	for (const shape of shapes) {
 		const run = await runChain(makeEngine, (s) => s === shape);
 		byShape[shape] = {
 			readsRun: run.readsRun,
+			outcomes: run.outcomes[shape] ?? [],
 			diff: firstDifference(base.fp, run.fp),
 		};
 	}

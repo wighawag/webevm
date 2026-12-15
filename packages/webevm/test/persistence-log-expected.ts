@@ -313,6 +313,17 @@ function assertMore(m: Record<string, any>) {
 	expect(m.twoWriters['a longer'].message).toMatch(
 		/does not follow the record before it/,
 	);
+	// A base dump that replaces the chain starts a new record chain: another
+	// writer's cheat on the old tip is refused; without it, the chain loads.
+	for (const how of ['loadState', 'evm_revert']) {
+		const refused = m.replacedTip[`${how}, cheat from b: true`];
+		expect({how, loaded: refused.loaded}).toEqual({how, loaded: false});
+		expect(refused.message).toMatch(/does not follow the record before it/);
+		expect(m.replacedTip[`${how}, cheat from b: false`]).toEqual({
+			loaded: true,
+			diffFromA: undefined,
+		});
+	}
 	// The recovery recipe: a refused chain comes back as its base dump.
 	expect(m.recovery.refused).toMatch(/refusing to load the saved chain/);
 	expect(m.recovery.recordsDropped).toBeGreaterThan(0);

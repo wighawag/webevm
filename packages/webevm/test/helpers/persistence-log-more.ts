@@ -192,6 +192,9 @@ export async function runMorePersistenceLogChecks(
 		} catch (e) {
 			outcome = `refused: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
 		}
+		// A block after it, so an effect that shows only in the next block (a
+		// pending or block-environment change) is in what is compared.
+		await a.mine();
 		everyMethod[method] = {
 			outcome,
 			...(STATE_CHEATS.includes(method)
@@ -622,6 +625,63 @@ export async function runMorePersistenceLogChecks(
 		}
 	}
 
+	// ---- a base dump that replaces the chain starts a new record chain ----
+	// Two nodes on one store, in step. A replaces its chain (a `loadState` of a
+	// foreign dump, or a revert); B then issues a cheat, whose record names the
+	// OLD tip. Had A's base dump kept that tip, the reload would accept B's cheat
+	// on A's replaced chain: a chain neither had. It must be refused; without
+	// B's cheat (the control), A's chain loads.
+	const replacedTip: Record<string, unknown> = {};
+	const foreign = await (async () => {
+		const f = await node(undefined, {chainId: 31337});
+		await f.request({method: 'evm_setBalance', params: [ADDR, '0x4242']});
+		await f.request({
+			method: 'eth_sendRawTransactionSync',
+			params: [await signed(0, 9n)],
+		});
+		const d = await f.dumpState();
+		await f.dispose();
+		return d;
+	})();
+	for (const how of ['loadState', 'evm_revert'] as const)
+		for (const cheatFromB of [true, false]) {
+			const name = `${db}-replaced-tip-${how}-${cheatFromB}`;
+			await createIndexedDBPersistence({db: name}).clear();
+			const a = await node(createIndexedDBPersistence({db: name}));
+			if (how === 'evm_revert') {
+				await a.request({method: 'evm_snapshot', params: []});
+				await a.request({
+					method: 'eth_sendRawTransactionSync',
+					params: [await signed(0)],
+				});
+			}
+			const b = await node(createIndexedDBPersistence({db: name}));
+			if (how === 'loadState') await a.loadState(foreign);
+			else await a.request({method: 'evm_revert', params: ['0x0']});
+			const fpA = await fingerprint(a, {historyBlocks: 16});
+			if (cheatFromB)
+				await b.request({method: 'evm_setBalance', params: [ADDR, '0x77']});
+			await a.dispose();
+			await b.dispose();
+			try {
+				const c = await node(createIndexedDBPersistence({db: name}));
+				const diffFromA = firstDifference(
+					fpA,
+					await fingerprint(c, {historyBlocks: 16}),
+				);
+				await c.dispose();
+				replacedTip[`${how}, cheat from b: ${cheatFromB}`] = {
+					loaded: true,
+					diffFromA,
+				};
+			} catch (e) {
+				replacedTip[`${how}, cheat from b: ${cheatFromB}`] = {
+					loaded: false,
+					message: String((e as Error)?.message ?? e).slice(0, 120),
+				};
+			}
+		}
+
 	// ---- the old whole-dump IndexedDB adapter still reloads exactly ----
 	const wholeDumpAdapter = await (async () => {
 		const name = `${db}-whole-dump`;
@@ -645,7 +705,7 @@ export async function runMorePersistenceLogChecks(
 
 	// ---- the recovery recipe the README gives for a refused chain ----
 	// Keep the base dump, drop the tail that does not replay:
-	//   const saved = await adapter.loadLog(); await adapter.save(saved.base);
+	//   const saved = await adapter.loadLog(); if (saved?.base) await adapter.save(saved.base);
 	const recovery = await (async () => {
 		const name = `${db}-recovery`;
 		const adapter = createIndexedDBPersistence({
@@ -674,8 +734,9 @@ export async function runMorePersistenceLogChecks(
 			(n) => n.dispose(),
 			(e) => (refused = String(e?.message ?? e)),
 		);
-		const again = (await adapter.loadLog())!;
-		await adapter.save(again.base!);
+		// The recipe, as the README writes it.
+		const again = await adapter.loadLog();
+		if (again?.base) await adapter.save(again.base);
 		const b = await node(createIndexedDBPersistence({db: name}));
 		const head = Number(
 			await b.request({method: 'eth_blockNumber', params: []}),
@@ -690,6 +751,7 @@ export async function runMorePersistenceLogChecks(
 	})();
 
 	return {
+		replacedTip,
 		recovery,
 		everyMethod,
 		bareOptions,

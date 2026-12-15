@@ -541,6 +541,17 @@ function recordDigest(r: PersistedLogRecord): string {
 	);
 }
 
+/**
+ * A NEW CHAIN TIP for a base dump that does not continue the log (ADR 0019):
+ * keccak256 of the old tip and 32 random bytes, so no record written on any
+ * earlier tip, by this node or another one on the same store, follows it.
+ */
+function freshLogTip(old: string): string {
+	const random = new Uint8Array(32);
+	globalThis.crypto.getRandomValues(random);
+	return hex(keccak_256(concatBytes(hexToBytes(old), random)));
+}
+
 /** The refusal a log that cannot be replayed exactly gets (ADR 0019). */
 function refuseReplay(detail: string): Error {
 	return new Error(
@@ -4591,6 +4602,7 @@ export async function createNodeWithInternals(
 		adapter: LogPersistenceAdapter,
 	): Promise<void> {
 		try {
+			logTip = freshLogTip(logTip);
 			await adapter.compactLog(await dumpForLog(), logSeq);
 		} catch (e) {
 			compactionNeeded = true;
@@ -4794,6 +4806,11 @@ export async function createNodeWithInternals(
 		const waiting = recordsSinceCompaction;
 		// Everything the journal holds is in this dump.
 		journal.length = 0;
+		// A base dump that REPLACES what the log said (a `loadState`, a revert, a
+		// change no record describes, a failed append) starts a new chain: no
+		// record written on the old tip (by another tab on this store) may follow
+		// it. Safe, since nothing is appended while a compaction is owed.
+		if (needed) logTip = freshLogTip(logTip);
 		const state = await dumpForLog();
 		compactionNeeded = false;
 		recordsSinceCompaction = 0;
