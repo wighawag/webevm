@@ -9,6 +9,8 @@ export {createNode} from './node.js';
 export {
 	createIndexedDBPersistence,
 	createMemoryPersistence,
+	type IndexedDBPersistence,
+	type IndexedDBPersistenceOptions,
 } from './persistence.js';
 export type {
 	NodeHardfork,
@@ -32,11 +34,18 @@ export type {
 	GenesisAccount,
 	BlockEnv,
 	PersistenceAdapter,
+	// The persistence log (ADR 0019): implement `LogPersistenceAdapter` to keep
+	// one; the records are what it stores.
+	LogPersistenceAdapter,
+	PersistedLog,
+	PersistedLogRecord,
+	PersistedBlockRecord,
+	PersistedCheatRecord,
 	RequestArguments,
 	SerializedState,
 	SerializedHistoryBlock,
 } from './types.js';
-export {RpcError} from './types.js';
+export {RpcError, PERSISTED_LOG_FORMAT} from './types.js';
 // The revm engine is intentionally NOT re-exported here either, for the same
 // reason: the core must import no engine a consumer did not. Import it directly:
 //   import {createRevmEngine} from 'webevm/revm';

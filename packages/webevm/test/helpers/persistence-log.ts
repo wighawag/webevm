@@ -505,7 +505,7 @@ async function runCrashChecks(
 
 	// After the append, before the base dump the policy queued: the tab dies the
 	// moment the append lands.
-	const beforeSnapshot = await (async () => {
+	const beforeCompaction = await (async () => {
 		// The prefix leaves 6 records, so the next one crosses the policy.
 		const {mem, a, ctx} = await setUp({compactEvery: 7});
 		const recordsBefore = mem.records.length;
@@ -521,13 +521,13 @@ async function runCrashChecks(
 		await sleep(50);
 		return {
 			recordsBefore,
-			snapshotCalls: mem.calls.filter((c) => c.startsWith('compact')).length,
+			compactCalls: mem.calls.filter((c) => c.startsWith('compact')).length,
 			diff: await reloadDiff(a, mem.fork()),
 		};
 	})();
 
 	// Mid-base: the base dump never lands (old base dump + the whole log).
-	const midSnapshot = await (async () => {
+	const midCompaction = await (async () => {
 		const {mem, a, ctx} = await setUp({compactEvery: 7});
 		mem.crash = {at: 'compact'};
 		await a.request({
@@ -557,7 +557,7 @@ async function runCrashChecks(
 
 	// A base dump that REPLACES the chain (a revert) dies: the revert never
 	// resolved, so the reload is the chain before it.
-	const replaceSnapshot = await (async () => {
+	const replacingCompaction = await (async () => {
 		const {mem, a, ctx} = await setUp();
 		const id = await a.request({method: 'evm_snapshot', params: []});
 		await a.request({
@@ -600,10 +600,10 @@ async function runCrashChecks(
 		midAppend,
 		midAppendCheat,
 		suffix,
-		beforeSnapshot,
-		midSnapshot,
+		beforeCompaction,
+		midCompaction,
 		beforeTruncate,
-		replaceSnapshot,
+		replacingCompaction,
 		appendRejected,
 	};
 }
@@ -677,7 +677,7 @@ async function runRefusalChecks(
 		gap: await tampered((f) => {
 			f.records.splice(3, 1);
 		}),
-		noSnapshot: await tampered((f) => {
+		noBaseDump: await tampered((f) => {
 			f.base = null;
 			f.covers = undefined;
 		}),
@@ -855,7 +855,7 @@ async function runLegacyChecks(
 		await b.dispose();
 		return {
 			head,
-			snapshotChainId: mem.base?.chainId,
+			baseChainId: mem.base?.chainId,
 			recordsLeft: mem.records.length,
 		};
 	})();
@@ -936,7 +936,7 @@ async function runConcurrencyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
 		};
 	})();
 
-	const duringSnapshot = await (async () => {
+	const duringCompaction = await (async () => {
 		const mem = new MemoryLog({compactEvery: 2});
 		const a = await node(mem);
 		let open!: () => void;
@@ -972,7 +972,7 @@ async function runConcurrencyChecks(node: NodeFactory, reloadDiff: ReloadDiff) {
 		};
 	})();
 
-	return {duringAppend, duringSnapshot};
+	return {duringAppend, duringCompaction};
 }
 
 /** THE BASE DUMP POLICY: by count, deferred over cheats, when idle, and off after `dispose`. */

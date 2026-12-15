@@ -1,5 +1,5 @@
 /**
- * persistence.ts — the IndexedDB persistence adapter for the node, and an
+ * persistence.ts: the IndexedDB persistence adapter for the node, and an
  * in-memory one.
  *
  * `createIndexedDBPersistence()` keeps a LOG (ADR 0019): a base dump (one

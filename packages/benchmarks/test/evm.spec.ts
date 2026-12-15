@@ -107,7 +107,18 @@ const collected: Record<string, unknown>[] = [];
  * change that grows it, and say why in the changeset. A red assertion here means
  * either that or an accidental import into the core graph.
  *
- * RE-PINNED THIRTY TIMES SINCE. Most recent first:
+ * RE-PINNED THIRTY-ONE TIMES SINCE. Most recent first:
+ *
+ * 455.6 -> 461.3 KB raw / 137.6 -> 139.6 KB gzip, by `persistence-log`
+ * (ADR 0019): persistence saves one record per block over a base dump instead
+ * of the whole dump after every block. The 5.7 KB is the log in `src/node.ts`
+ * (the block and cheat records, the replay under each block's recorded
+ * environment with its three witnesses and its refusals' prose, the flush and
+ * the compaction policy) and the IndexedDB adapter's log half in
+ * `src/persistence.ts` (`loadLog` / `appendLog` / `compactLog`, the tagged base
+ * dump, `clear`). In the CORE graph because persistence is a `createNode`
+ * option and `createIndexedDBPersistence` is exported from the default entry; a
+ * node without persistence runs none of it. Still zero bytes of `revm-wasm`.
  *
  * 455.4 -> 455.6 KB raw / 137.5 -> 137.6 KB gzip, by
  * `console-log-from-the-first-estimation-on-request`: the opt-in
@@ -519,7 +530,7 @@ const collected: Record<string, unknown>[] = [];
  * read 424.7. Run `pnpm build` before trusting this test, which is why the repo's
  * `verify` is `format:check && build && test`, in that order.
  */
-const DEFAULT_ENTRY_BASELINE = {rawKB: 455.6, gzipKB: 137.6};
+const DEFAULT_ENTRY_BASELINE = {rawKB: 461.3, gzipKB: 139.6};
 const GZIP_SLACK = 1.01;
 
 // Build + serve once for the whole file (the cut contains all backends).

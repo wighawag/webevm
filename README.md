@@ -265,7 +265,7 @@ Need dev accounts anyway (a deploy tool or a test runner expecting anvil's or Ha
   correctness: a cheap read issued during a 209 ms `eth_estimateGas` search waits
   for it (0.1 ms → 208 ms, measured), which is why a game loop should not estimate
   every frame. One consumer-visible rule follows, and it applies to exactly one
-  place: a `persistence.save()` hook must not await a call back into the node,
+  place: a `persistence.save()` hook (or a log adapter's `appendLog` / `compactLog`) must not await a call back into the node,
   because it runs while the queue is held so that its dump is a real snapshot and
   so that your request does not resolve before the write is durable. Everything
   else is unaffected — an `onNewHead` subscriber MAY call back (its request queues
@@ -732,10 +732,17 @@ Why these rules live in the node rather than on the engine seam: [ADR 0015](docs
 
 ## Persistence (IndexedDB)
 
-`createIndexedDBPersistence()` writes the dumped state as a single IndexedDB record
-and rehydrates on `createNode()`. No trie, no RLP state-root walk — live-set-sized.
-Verified to round-trip across a real page reload, including `eth_getLogs`, and
-including the [`stateHistory`](#state-reads-at-past-blocks-statehistory) window.
+`createIndexedDBPersistence()` saves the chain as a **log**: one record per mined block and one per state cheat, appended to IndexedDB before the request that mined it resolves, over a **base dump** (a `dumpState`) that is rewritten now and then. So saving a block costs that block, however long the chain gets: on a chain growing 9.3 KB a block, the log adds about 0.2 ms to a transaction on desktop and 2 ms at 6x CPU throttling at every height, where writing the whole dump after every block (what this adapter did before) added 9 ms and 68 ms at 1,000 blocks (`docs/spikes/persistence-log/README.md`). `createNode({persistence})` loads it back: the base dump, then each recorded block rebuilt with the timestamp, coinbase and other header fields it was mined with, so every block comes back with the same hash, receipts and logs, with a real clock. Verified across a real page reload, `eth_getLogs` and the [`stateHistory`](#state-reads-at-past-blocks-statehistory) window included, on both engines and through a Worker.
+
+```ts
+const node = await createNode({persistence: createIndexedDBPersistence()});
+// options: {db, store, key, compactEvery: 256, compactWhenIdle: {afterMs: 1000, minRecords: 32}}
+```
+
+- **What is recorded.** Every mined block (auto mining, `mine()`, `evm_mine`, `anvil_mine`, interval mining, empty blocks) and every state cheat (`evm_setBalance` and the rest, under their `hardhat_*` / `anvil_*` names), so a cheat is saved when its request resolves. Time cheats move the clock, which is not saved (each block's timestamp is). `node.loadState()` and a successful `evm_revert` replace the chain and rewrite the base dump. Transactions waiting to be mined (manual or interval mining) are not saved, as before.
+- **Compaction.** Every `compactEvery` records (default 256) and when no block arrived for `compactWhenIdle.afterMs` with at least `minRecords` waiting, the node writes a new base dump and drops the records it covers, as a job of its own after the request that crossed the count; requests behind it do not wait for the write. A reload replays at most `compactEvery` records (0.2 ms a block on desktop, about 1 ms at 6x).
+- **A saved chain that would replay differently is refused.** If a recorded block comes back with a different hash, different receipts or a different state root (another webevm version that executes it differently, an engine that disagrees, a damaged store), `createNode` fails with `refusing to load the saved chain`, naming the block, and writes nothing. Load it with what wrote it, or discard it with the adapter's `clear()`. A log written on one engine loads on the other.
+- **Existing data and adapters.** A chain saved by an earlier version (the same database, store and key) loads, and is carried on as a log. An adapter you wrote with `load` / `save` keeps working as before (the whole dump after each block), as does `createMemoryPersistence()`, and `createIndexedDBPersistence({log: false})` is the old whole-dump adapter. The IndexedDB adapter's own `save(state)` makes `state` the whole saved chain (use it to reset), and its `load()` returns the base dump when no record follows it. To write your own log adapter, implement `LogPersistenceAdapter` (`loadLog`, `appendLog`, `compactLog`); its contract is on the type.
 
 ## Mining
 

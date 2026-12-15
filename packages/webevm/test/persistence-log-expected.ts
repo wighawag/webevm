@@ -62,14 +62,14 @@ export function assertPersistenceLog(c: Record<string, any>, engine: string) {
 	expect(k.suffix.keptHashesMatch).toBe(true);
 	expect(k.suffix.nextParentIsHead).toBe(true);
 	// The policy's base dump was due, and the tab died before it was written.
-	expect(k.beforeSnapshot.recordsBefore).toBe(6);
-	expect(k.beforeSnapshot.snapshotCalls).toBe(1);
-	expect(k.beforeSnapshot.diff).toBeUndefined();
-	expect(k.midSnapshot).toEqual({dead: true, diff: undefined});
+	expect(k.beforeCompaction.recordsBefore).toBe(6);
+	expect(k.beforeCompaction.compactCalls).toBe(1);
+	expect(k.beforeCompaction.diff).toBeUndefined();
+	expect(k.midCompaction).toEqual({dead: true, diff: undefined});
 	expect(k.beforeTruncate.dead).toBe(true);
 	expect(k.beforeTruncate.coveredRecordsLeft).toBeGreaterThan(0);
 	expect(k.beforeTruncate.diff).toBeUndefined();
-	expect(k.replaceSnapshot).toEqual({resolved: false, diff: undefined});
+	expect(k.replacingCompaction).toEqual({resolved: false, diff: undefined});
 	expect(k.appendRejected.error).toMatch(/QuotaExceededError/);
 	// The read after the failed append wrote a base dump before it resolved.
 	expect(k.appendRejected.callsOfNextRead).toEqual([
@@ -88,7 +88,7 @@ export function assertPersistenceLog(c: Record<string, any>, engine: string) {
 		'rawBytes',
 		'format',
 		'gap',
-		'noSnapshot',
+		'noBaseDump',
 		'unknownCheat',
 		'stateRoot',
 	]) {
@@ -107,7 +107,7 @@ export function assertPersistenceLog(c: Record<string, any>, engine: string) {
 	expect(r.droppedTransaction.message).toMatch(/different receipts/);
 	expect(r.format.message).toMatch(/format 2/);
 	expect(r.gap.message).toMatch(/a record is missing/);
-	expect(r.noSnapshot.message).toMatch(/no base dump/);
+	expect(r.noBaseDump.message).toMatch(/no base dump/);
 	expect(r.stateRoot.message).toMatch(/state root/);
 	// ...and the untampered log loads.
 	expect(Number(r.controlHead)).toBeGreaterThan(5);
@@ -127,7 +127,7 @@ export function assertPersistenceLog(c: Record<string, any>, engine: string) {
 	expect(l.loadMethod.wholeDiff).toBeUndefined();
 	expect(l.chainIdMismatch).toEqual({
 		head: '0x0',
-		snapshotChainId: 1337,
+		baseChainId: 1337,
 		recordsLeft: 0,
 	});
 	expect(l.hardforkMismatch.message).toMatch(/hardfork/);
@@ -141,14 +141,14 @@ export function assertPersistenceLog(c: Record<string, any>, engine: string) {
 	expect(q.duringAppend.diff).toBeUndefined();
 	// Requests made while a base dump is being written resolve without waiting
 	// for it, and their records go into the log behind it.
-	expect(q.duringSnapshot.resolvedWhileHeld).toEqual(['tx2', 'tx3', 'tx4']);
-	const held: string[] = q.duringSnapshot.callsWhileHeld;
+	expect(q.duringCompaction.resolvedWhileHeld).toEqual(['tx2', 'tx3', 'tx4']);
+	const held: string[] = q.duringCompaction.callsWhileHeld;
 	const snap = held.findIndex(
 		(x) => x.startsWith('compact ') && x !== 'compact 0',
 	);
 	expect(snap).toBeGreaterThan(0);
 	expect(held.slice(snap + 1)).toEqual(['append 3', 'append 4', 'append 5']);
-	expect(q.duringSnapshot.diff).toBeUndefined();
+	expect(q.duringCompaction.diff).toBeUndefined();
 
 	// ---- the base dump policy ----
 	const p = c.policy;
