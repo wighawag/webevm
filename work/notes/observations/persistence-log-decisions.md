@@ -22,3 +22,7 @@ The architecture is ADR 0019 (`docs/adr/0019-persistence-is-a-log-of-blocks-over
 18. **State roots are compared only when both sides computed one** (review finding 8), so toggling `computeStateRoot` between runs loads. Test: `more.rootToggle`.
 19. **`dispose()` waits for queued persistence and the base dump in flight** (review finding 9). Queued jobs always ran after `dispose`; now `dispose` waits for them, so an old base dump cannot land after the caller cleared the store. Test: `more.dispose`.
 20. **Declined: `{durability: 'strict'}` on appends** (review finding 14). The guarantee is reworded instead (the commit survives a reload and a tab or browser crash, not an OS crash), which is what the whole-dump save gave too; strict durability would add an fsync to every block, and nothing asked for more than the old guarantee.
+
+## Update (2026-12-17)
+
+Decision 12 no longer holds, and the note it cites is discharged: revm's records stopped carrying a code entry for every called contract (`setAccount` in `src/revm-state-store.ts`; `docs/spikes/revm-history-records-carry-called-code/measurements.md`), so `test/helpers/persistence-log-engines.ts` now compares the raw undo log across engines too, key-sorted.

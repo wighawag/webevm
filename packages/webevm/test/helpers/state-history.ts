@@ -36,7 +36,7 @@ import {changeSetsForTests, createNode} from '../../src/node.js';
 import type {NodeOptions, SlimNode} from '../../src/types.js';
 import {privateKeyToAccount} from 'viem/accounts';
 import type {EngineFactory} from './conformance.js';
-import {chainNodeOptions, runChangeSetChain, word} from './change-set.js';
+import {chainNodeOptions, runChangeSetChain, send, word} from './change-set.js';
 import {BASE_FEE, CHAIN_ID, PK} from './post-state.js';
 
 /** Wide enough that the whole chain (10 blocks) stays inside the window. */
@@ -495,6 +495,130 @@ async function runWithoutHistory(
 	return out;
 }
 
+// ------------------------------------- a called contract's code stays out ----
+
+/** EIP-170's ceiling: the largest runtime code a contract can have. */
+const BIG_CODE_SIZE = 24576;
+const SMALL_CODE_SIZE = 64;
+
+/**
+ * Creation code deploying `size` bytes of runtime code whose only path is
+ * `slot0 += 1` (`PUSH1 1, PUSH1 0, SLOAD, ADD, PUSH1 0, SSTORE, STOP`, then
+ * `STOP`s up to `size`), so two contracts of different sizes behave alike.
+ */
+function counterInit(size: number): string {
+	const len = size.toString(16).padStart(4, '0');
+	const runtime = '600160005401600055'.padEnd(size * 2, '0');
+	// PUSH2 size, PUSH2 15, PUSH1 0, CODECOPY, PUSH2 size, PUSH1 0, RETURN.
+	return `0x61${len}61000f60003961${len}6000f3${runtime}`;
+}
+
+/**
+ * A BLOCK THAT ONLY CALLS A CONTRACT RECORDS NONE OF ITS CODE, so a record's size
+ * does not depend on the size of the code the block ran. Read from the public
+ * surface: `dumpState().history`, the records as they are persisted.
+ *
+ * Two contracts that differ only in code size (64 bytes and the EIP-170
+ * ceiling) are each called in a block of their own, then the big one is reached
+ * through a nested CALL. The three records must hold no code entry, and the two
+ * direct calls must weigh the same to the byte: revm hands a callee's code back
+ * on every commit (see `setAccount` in src/revm-state-store.ts), which used to
+ * put 24 KB (49 KB serialised) in the record of every block that called it.
+ */
+async function runCalledCode(
+	makeEngine: EngineFactory | undefined,
+	computeStateRoot: boolean,
+) {
+	const node = await createNode(
+		await chainNodeOptions(makeEngine, {
+			computeStateRoot,
+			stateHistory: {blocks: WIDE_WINDOW},
+		}),
+	);
+	const deploy = async (nonce: number, size: number) => {
+		const r = await send(node, nonce, {
+			data: counterInit(size),
+			gas: 8_000_000n,
+		});
+		return {status: String(r.status), address: String(r.contractAddress)};
+	};
+	const small = await deploy(0, SMALL_CODE_SIZE);
+	const big = await deploy(1, BIG_CODE_SIZE);
+	// CALL(gas, big, 0, 0, 0, 0, 0), then STOP: the big contract as a CALLEE.
+	const VIA = '0x00000000000000000000000000000000000ca11e';
+	await node.request({
+		method: 'evm_setCode',
+		params: [
+			VIA,
+			`0x6000600060006000600073${big.address.slice(2).toLowerCase()}5af100`,
+		],
+	});
+	// The cheat's own record (the code it placed) goes to an empty block.
+	await node.mine();
+
+	const call = async (nonce: number, to: string) => {
+		const r = await send(node, nonce, {to, data: '0x', gas: 200_000n});
+		return {status: String(r.status), block: Number(BigInt(r.blockNumber))};
+	};
+	const calls = {
+		small: await call(2, small.address),
+		big: await call(3, big.address),
+		nested: await call(4, VIA),
+	};
+
+	const dump = await node.dumpState();
+	const record = (block: number) => {
+		const r = dump.history!.find((h) => h.number === block);
+		return {
+			// Without the block number, whose width is not what is being compared.
+			bytes: JSON.stringify({...r, number: 0}).length,
+			codeKeys: Object.keys(r?.code ?? {}),
+			accounts: Object.keys(r?.accounts ?? {}).length,
+			slots: Object.values(r?.storage ?? {}).reduce(
+				(n, slots) => n + Object.keys(slots).length,
+				0,
+			),
+		};
+	};
+	const codeBytes = (address: string) =>
+		(dump.code[address.toLowerCase()].length - 2) / 2;
+	const slot0 = async (address: string, block: number) =>
+		node.request({
+			method: 'eth_getStorageAt',
+			params: [address, '0x0', '0x' + block.toString(16)],
+		});
+	const out = {
+		deployed: [small.status, big.status],
+		callStatus: [calls.small.status, calls.big.status, calls.nested.status],
+		codeBytes: {small: codeBytes(small.address), big: codeBytes(big.address)},
+		// The deploy DOES record the code's prior (absent): a code change is kept.
+		deployRecordCodeKeys: record(2).codeKeys,
+		bigAddress: big.address.toLowerCase(),
+		records: {
+			small: record(calls.small.block),
+			big: record(calls.big.block),
+			nested: record(calls.nested.block),
+		},
+		// And the history still answers: the big contract's counter before the
+		// direct call, after it, and after the nested one.
+		bigCounter: [
+			await slot0(big.address, calls.big.block - 1),
+			await slot0(big.address, calls.big.block),
+			await slot0(big.address, calls.nested.block),
+		],
+		bigCodeAtCall:
+			String(
+				await node.request({
+					method: 'eth_getCode',
+					params: [big.address, '0x' + calls.big.block.toString(16)],
+				}),
+			).length ===
+			2 + 2 * BIG_CODE_SIZE,
+	};
+	await node.dispose();
+	return out;
+}
+
 /**
  * The battery. `computeStateRoot` defaults to `false`; `true` runs the same
  * assertions on a node that also derives a trie (history composes with it,
@@ -513,6 +637,7 @@ export async function runStateHistoryChecks(
 		window: await runWindow(params.makeEngine, mode),
 		midBlockThrow: await runMidBlockThrow(params.makeEngine, mode),
 		withoutHistory: await runWithoutHistory(params.makeEngine, mode),
+		calledCode: await runCalledCode(params.makeEngine, mode),
 	};
 }
 

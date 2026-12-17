@@ -5,7 +5,8 @@
  * differential through the public surface); the revm half is
  * revm-change-set.spec.ts, held to the same assertions (change-set-expected.ts).
  * The state-manager-only checks (the shape guard, checkpoint semantics) run here
- * once, since they involve no engine.
+ * once, since they involve no engine; so do the checks of WHEN revm's store
+ * writes code at an address, which drive the store by hand.
  */
 import {test, expect} from '@playwright/test';
 import {fileURLToPath} from 'node:url';
@@ -57,6 +58,24 @@ test('the change set records every changed key with its previous value (default 
 	expect(s.depthAfterRevert).toBe(1);
 	expect(s.takeWithCheckpointOpen).toContain('checkpoint open');
 	expect(s.bottomLevelReadIsACopy).toBe(true);
+
+	// revm's store writes code at an address only when the commit CHANGES it.
+	const w = c.revmStoreCodeWrites;
+	expect(w.creationRecord).toEqual({[w.a]: null});
+	expect(w.creationWrote).toBe(true);
+	// A call: the callee's code is handed back, and goes nowhere.
+	expect(w.callRecordCode).toEqual({});
+	expect(w.callRecordedTheAccount).toBe('0x0');
+	expect(w.callKeptTheHeldArray).toBe(true);
+	expect(w.indexServesTheHeldArray).toBe(true);
+	// A code change, a second address, code missing at the address, a re-creation.
+	expect(w.hashChangeRecord).toEqual({[w.a]: w.code1});
+	expect(w.hashChangeWrote).toBe(true);
+	expect(w.secondAddressRecord).toEqual({[w.b]: null});
+	expect(w.secondAddressWrote).toBe(true);
+	expect(w.missingCodeRecord).toEqual({[w.c]: null});
+	expect(w.missingCodeWrote).toBe(true);
+	expect(w.recreatedRecord).toEqual({[w.b]: w.code2});
 
 	await h.dispose();
 });

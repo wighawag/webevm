@@ -43,11 +43,14 @@ import {
 	OverlayStorageStateManager,
 	type ChangeSet,
 } from '../../src/state-manager.js';
-import {assertStateShape} from '../../src/revm-state-store.js';
+import {
+	SimpleStateManagerStore,
+	assertStateShape,
+} from '../../src/revm-state-store.js';
 import {unpackAddressKey, unpackSlotKey} from '../../src/storage-keys.js';
 import type {NodeOptions, SerializedState, SlimNode} from '../../src/types.js';
 import {Account, bytesToHex, createAddressFromString} from '@ethereumjs/util';
-import {getContractAddress, keccak256} from 'viem';
+import {getContractAddress, hexToBytes, keccak256} from 'viem';
 import {privateKeyToAccount} from 'viem/accounts';
 import type {EngineFactory} from './conformance.js';
 import {
@@ -355,6 +358,14 @@ export interface BlockCheck {
 	changedKeys: number;
 	/** The open record right after the block was mined: must be empty. */
 	openEmptyAfterMining: boolean;
+	/**
+	 * Addresses whose CODE the record names although the block left it as it was.
+	 * Must be empty: code is the one value whose size the record cannot bound, so a
+	 * record may not carry it for a contract the block merely CALLED (revm's commit
+	 * hands the callee's code back on every call; see `setAccount` in
+	 * src/revm-state-store.ts).
+	 */
+	unchangedCodeInRecord: string[];
 }
 
 /** What {@link runChangeSetChain} reports about the shapes it drove. */
@@ -559,6 +570,9 @@ async function runDifferential(makeEngine: EngineFactory | undefined) {
 			violations: violations(prev, now, p.headBlock),
 			changedKeys: changed,
 			openEmptyAfterMining: isEmptyJson(p.open),
+			unchangedCodeInRecord: Object.keys(p.headBlock?.code ?? {}).filter(
+				(k) => (prev.code.get(k) ?? null) === (now.code.get(k) ?? null),
+			),
 		});
 		records[label] = p.headBlock;
 		prev = now;
@@ -845,5 +859,96 @@ export async function runChangeSetStateManagerChecks() {
 	got.balance = 999n;
 	out.bottomLevelReadIsACopy =
 		String((await r.getAccount(A))?.balance) !== '999';
+	return out;
+}
+
+// --------------------------- revm's store, driven as its commit drives it ----
+
+/**
+ * WHEN THE STORE WRITES CODE AT AN ADDRESS, one arm at a time, with the callbacks
+ * revm's commit sends (`setCode(codeHash, code)`, then the `setAccount` naming
+ * that hash) made by hand on a recording state manager. No engine is involved,
+ * so it runs once, from the default cut.
+ *
+ * revm hands back the code of every contract a transaction merely CALLED. The
+ * store must write it only when the commit changes the account's code, because a
+ * code write is recorded in the block's undo record whole.
+ */
+export async function runRevmStoreCodeWriteChecks() {
+	const sm = new OverlayStorageStateManager();
+	sm.enableChangeSets();
+	const store = new SimpleStateManagerStore();
+	store.bind(sm);
+
+	const bytes20 = (hex: string) => hexToBytes(hex as `0x${string}`);
+	const A = '0x00000000000000000000000000000000000000c1';
+	const B = '0x00000000000000000000000000000000000000c2';
+	const C = '0x00000000000000000000000000000000000000c3';
+	const CODE_1 = '0x' + '5b'.repeat(4096);
+	const CODE_2 = '0x' + '5b'.repeat(64) + '00';
+	const hashOf = (code: string) => hexToBytes(keccak256(code as `0x${string}`));
+	// A FRESH array per callback, as the binding hands them over.
+	const fresh = (code: string) => hexToBytes(code as `0x${string}`);
+	const codeMap = () => sm.codeStack[sm.codeStack.length - 1];
+	const commit = (
+		address: string,
+		code: string,
+		account: {nonce: bigint; balance: bigint},
+	) => {
+		store.beginExecution();
+		store.setCode(hashOf(code), fresh(code));
+		store.setAccount(bytes20(address), {...account, codeHash: hashOf(code)});
+	};
+	const taken = () => changeSetJson(sm.takeChangeSet());
+	const out: Record<string, unknown> = {a: A, b: B, c: C};
+
+	// 1. A CREATION: there was no account, so the code is written and its prior
+	//    (none) recorded.
+	commit(A, CODE_1, {nonce: 1n, balance: 0n});
+	const held = codeMap().get(A);
+	out.creationRecord = taken()?.code;
+	out.creationWrote = held !== undefined && bytesToHex(held) === CODE_1;
+
+	// 2. A CALL: same hash, code held at the address. Nothing is written, nothing
+	//    recorded, and the node goes on holding the ONE array it had (the store's
+	//    hash index included), not revm's fresh copy beside it.
+	commit(A, CODE_1, {nonce: 1n, balance: 5n});
+	const afterCall = taken();
+	out.callRecordCode = afterCall?.code;
+	out.callRecordedTheAccount = afterCall?.accounts[A]?.balance ?? null;
+	out.callKeptTheHeldArray = codeMap().get(A) === held;
+	out.indexServesTheHeldArray = store.getCode(hashOf(CODE_1)) === held;
+
+	// 3. THE HASH CHANGES at an address that has code (EIP-7702 re-delegation is
+	//    the real case): written, with the code it replaced as the prior.
+	commit(A, CODE_2, {nonce: 2n, balance: 5n});
+	out.hashChangeRecord = taken()?.code;
+	out.hashChangeWrote = bytesToHex(codeMap().get(A)!) === CODE_2;
+
+	// 4. THE SAME CODE AT ANOTHER ADDRESS (a second deployment): a creation there.
+	commit(B, CODE_2, {nonce: 1n, balance: 0n});
+	out.secondAddressRecord = taken()?.code;
+	out.secondAddressWrote = bytesToHex(codeMap().get(B)!) === CODE_2;
+
+	// 5. AN ACCOUNT NAMING A HASH WHOSE CODE IS NOT HELD AT ITS ADDRESS (stated by
+	//    a bare account write): the hash does not change, and the code is written.
+	sm.setAccountAt(C, new Account(1n, 0n, undefined, hashOf(CODE_1)));
+	sm.takeChangeSet();
+	commit(C, CODE_1, {nonce: 1n, balance: 0n});
+	out.missingCodeRecord = taken()?.code;
+	out.missingCodeWrote = bytesToHex(codeMap().get(C)!) === CODE_1;
+
+	// 6. REMOVED, THEN CREATED AGAIN WITH THE SAME CODE: the removal leaves the code
+	//    in the map (as upstream does), the account is gone, so the code is written
+	//    again and recorded: this route is a creation, not a call.
+	store.beginExecution();
+	store.clearStorage(bytes20(B));
+	store.removeAccount(bytes20(B));
+	sm.takeChangeSet();
+	commit(B, CODE_2, {nonce: 1n, balance: 0n});
+	out.recreatedRecord = taken()?.code;
+
+	out.code1 = CODE_1;
+	out.code2 = CODE_2;
 	return out;
 }

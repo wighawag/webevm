@@ -97,4 +97,27 @@ export function assertStateHistory(c: Record<string, any>, label: string) {
 	expect(o.recording, label).toBe(c.computeStateRoot === true);
 	expect(o.sealed, label).toEqual([]);
 	expectRefusedBeyond(o.belowHead, 2, 'without history', label);
+
+	// ---- A CALLED CONTRACT'S CODE STAYS OUT OF THE BLOCK'S RECORD ----
+	const cc = c.calledCode;
+	expect(cc.deployed, label).toEqual(['0x1', '0x1']);
+	expect(cc.callStatus, label).toEqual(['0x1', '0x1', '0x1']);
+	// Not vacuous: the two contracts differ in code size by a factor of 384, and
+	// the block that DEPLOYED the big one did record its code's prior.
+	expect(cc.codeBytes, label).toEqual({small: 64, big: 24576});
+	expect(cc.deployRecordCodeKeys, label).toEqual([cc.bigAddress]);
+	for (const [name, r] of Object.entries<any>(cc.records)) {
+		expect(r.codeKeys, `${label}: ${name} call`).toEqual([]);
+		// One slot, and a handful of accounts (sender, callee, coinbase, and the
+		// contract in between for the nested call): a few hundred bytes each.
+		expect(r.slots, `${label}: ${name} call`).toBe(1);
+		expect(r.bytes, `${label}: ${name} call`).toBeLessThan(1200);
+	}
+	// The record's size does not depend on the size of the code the block ran.
+	expect(cc.records.big.bytes, label).toBe(cc.records.small.bytes);
+	expect(cc.records.big.accounts, label).toBe(cc.records.small.accounts);
+	// The history still answers what it answered: the counter at each block, and
+	// the code at a block after its deploy.
+	expect(cc.bigCounter, label).toEqual([w(0), w(1), w(2)]);
+	expect(cc.bigCodeAtCall, label).toBe(true);
 }

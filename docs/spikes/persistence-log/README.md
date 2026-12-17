@@ -23,7 +23,7 @@ All in real Chromium (and WebKit, which the suite also runs), on both engines wh
 | An append that fails (a full disk) with the tab alive | `crashes.appendRejected`: the request rejects, the next request (a read) writes a base dump before resolving, the reload equals the node |
 | A replay into a different chain: a wrong timestamp, parent, sender, receipts digest, state root, a dropped transaction (the header has no transactions root, so the hash would not see it), altered raw bytes, an unknown format, a missing record, records with no base dump, an unknown cheat | `refusals`: each refused by `createNode` with the refusal, the store byte for byte unchanged; the untampered log still loads |
 | A log written by an engine that executes differently | `revm-persistence-log.spec.ts`, `differentExecution`: revm reporting one more gas per transaction is refused ("different receipts") |
-| A log across engines | `defaultToRevm`, `revmToDefault`: the RPC answers byte for byte, the state and the point reads equal (the raw undo records differ by revm's known no-op code re-deposit, below) |
+| A log across engines | `defaultToRevm`, `revmToDefault`: the RPC answers byte for byte, the state, the point reads and the raw undo records equal (the records differed by revm's no-op code re-deposit until 2026-12-17, below) |
 | A chain saved by the current release (0.10.0) | `legacy.currentRelease`: a record written with that release's exact IndexedDB calls loads, carries on as a log, reloads, and is rewritten tagged |
 | An adapter a consumer wrote for `load` / `save`; `createMemoryPersistence` | `legacy.consumerAdapter` (one save per block, as before), `legacy.memoryPersistence` |
 | The IndexedDB adapter's own `save` (a consumer resets a chain with it), its `load` | `legacy.saveThenLog`, `legacy.loadMethod` (refuses with a log tail, reads a whole chain) |
@@ -102,4 +102,4 @@ Replaying costs about 0.25 ms a block on desktop and 1.6 ms (default) / 1.25 ms 
 ## Out of scope, noted
 
 - Pruning old block bodies: `work/notes/ideas/prune-old-block-bodies-behind-a-refusing-floor.md`.
-- revm's undo records carry the called contract's code on every call (no value changes; the records just grow): `work/notes/observations/revms-commit-re-deposits-the-callees-code-on-every-call.md`, now with its stateHistory cost; it is why the cross-engine check compares point reads rather than raw undo records.
+- revm's undo records carried the called contract's code on every call (no value changed; the records just grew), which is why the cross-engine check first compared point reads rather than raw undo records. Fixed on 2026-12-17 (`docs/spikes/revm-history-records-carry-called-code/measurements.md`); the check now compares the records too.

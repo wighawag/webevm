@@ -189,6 +189,7 @@ import {runConcurrencyChecks} from './concurrency.js';
 import {
 	runChangeSetChecks,
 	runChangeSetStateManagerChecks,
+	runRevmStoreCodeWriteChecks,
 } from './change-set.js';
 import {
 	runStateHistoryChecks,
@@ -377,6 +378,7 @@ const cut: CodeUnderTest = {
 				results.changeSet = {
 					battery: await runChangeSetChecks(),
 					stateManager: await runChangeSetStateManagerChecks(),
+					revmStoreCodeWrites: await runRevmStoreCodeWriteChecks(),
 				};
 			} catch (e) {
 				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));

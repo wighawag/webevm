@@ -24,17 +24,17 @@ import {
 const HISTORY = 16;
 
 /**
- * The fingerprint without the dump's raw undo log, key-sorted. Across engines
- * the undo records differ without a value differing: revm's commit re-deposits
- * each called contract's code (work/notes/observations/
- * revms-commit-re-deposits-the-callees-code-on-every-call.md), so its records
- * carry code entries equal to what was there. What the log is FOR is still
- * compared: the point reads at every block of the window (`history`).
+ * The whole fingerprint, the dump's raw undo log INCLUDED, key-sorted: the two
+ * engines write a block's keys in different orders (revm's commit goes by
+ * address), and nothing else about their records differs for what this scenario
+ * drives (transfers, creations, calls, a revert, cheats; no EIP-7702
+ * authorization, where the default engine alone records a designator it writes
+ * again unchanged). The undo log used to be left out of this comparison: until
+ * `setAccount` in src/revm-state-store.ts stopped writing back the code of every
+ * contract a transaction merely called, revm's records carried a code entry per
+ * called contract, equal to what was there.
  */
-function withoutUndoLog(f: Record<string, unknown>) {
-	const {history: _undo, ...dump} = f.dump as Record<string, unknown>;
-	return canonical({...f, dump});
-}
+const sorted = (f: Record<string, unknown>) => canonical(f);
 
 const rpcPart = (f: Record<string, unknown>) => ({
 	blocks: f.blocks,
@@ -82,10 +82,7 @@ export async function runPersistenceLogEngineChecks(makeRevm: EngineFactory) {
 		const out = {
 			writer: a.engine.id,
 			reader: b.engine.id,
-			diff: firstDifference(
-				withoutUndoLog(await fp(a)),
-				withoutUndoLog(await fp(b)),
-			),
+			diff: firstDifference(sorted(await fp(a)), sorted(await fp(b))),
 			// ...and what the RPC serves (blocks, receipts, transactions, logs) is
 			// byte for byte the same.
 			rpcDiff: firstDifference(rpcPart(await fp(a)), rpcPart(await fp(b))),

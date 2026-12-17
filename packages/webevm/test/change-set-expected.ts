@@ -35,6 +35,9 @@ export function assertChangeSets(c: Record<string, any>, label: string) {
 		expect(b.changedKeys, `${label}: ${b.label}`).toBeGreaterThan(0);
 		// The record was TAKEN at the block: nothing is left open behind it.
 		expect(b.openEmptyAfterMining, `${label}: ${b.label}`).toBe(true);
+		// A superset is allowed for accounts and slots, NOT for code: a contract the
+		// block only called must not have its code in the block's record.
+		expect(b.unchangedCodeInRecord, `${label}: ${b.label}`).toEqual([]);
 	}
 	// The shapes happened as named: the reverted transaction reverted, the rest
 	// succeeded, and the creation landed on the address the cheat pre-loaded.

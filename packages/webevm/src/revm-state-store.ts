@@ -85,6 +85,12 @@ function hexOf(b: Uint8Array): string {
 	return s;
 }
 
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+}
+
 /** SimpleStateManager stores storage values UNPADDED; revm wants 32 bytes. */
 function pad32(v: Uint8Array): Bytes32 {
 	if (v.length === 32) return v;
@@ -418,9 +424,40 @@ export class SimpleStateManagerStore implements StateStore {
 		// HERE because this is the only callback that knows the address, and only when
 		// `setCode` actually ran, which the binding does exactly when revm loaded or
 		// deposited code for it — never for an account that merely received ether.
-		const hashKey = hexOf(account.codeHash);
-		const code = this.#pendingCode.get(hashKey);
-		if (code !== undefined) sm.setCodeAt(key, code);
+		//
+		// AND ONLY WHEN THIS COMMIT CHANGES THE ACCOUNT'S CODE. "Loaded or deposited"
+		// is the catch: revm keys code by HASH, where storing the same bytes twice is
+		// nothing, so its commit hands back the code of every contract the transaction
+		// merely CALLED. Here code is keyed by ADDRESS and a write is an event: the
+		// node records the prior of every code write for the block's undo record
+		// (`recordCodePrior` in src/state-manager.ts), so writing those bytes again put
+		// the whole code of every called contract in every block's `stateHistory`
+		// record, in every dump and in a persistence log's base dump (24 KB of code is
+		// 49 KB per block serialised; measured in
+		// docs/spikes/revm-history-records-carry-called-code/measurements.md). The
+		// default engine writes code only where a creation or an EIP-7702
+		// authorization sets it, never for a call, and with this neither does revm.
+		// (Two differences between the engines' records are left, both under EIP-7702.
+		// The default engine writes the 23-byte designator again when an authorization
+		// names the target the authority already has, and so records it; revm does
+		// not. And a delegation CLEARED on revm writes nothing here at all, which is a
+		// defect of its own: work/notes/observations/
+		// 2026-12-17-revm-a-cleared-eip-7702-delegation-leaves-the-designator-in-the-code-map.md.)
+		//
+		// The test is the account's code HASH, not the bytes: an account that keeps
+		// its hash keeps its code, since whatever states a non-empty hash also holds
+		// the code it names (this method, `putCode`, and a dump or an undo record,
+		// which carry both). The `has` half covers the one state that rule does not:
+		// an account naming a hash whose code the node does not hold at this address.
+		const code = this.#pendingCode.get(hexOf(account.codeHash));
+		if (code === undefined) return;
+		if (
+			existing !== undefined &&
+			sameBytes(existing.codeHash, account.codeHash) &&
+			this.#code.has(key)
+		)
+			return;
+		sm.setCodeAt(key, code);
 	}
 
 	setCode(codeHash: Bytes32, code: Uint8Array): void {
@@ -429,12 +466,20 @@ export class SimpleStateManagerStore implements StateStore {
 		// one write that an UNBOUND store accepted in silence.
 		this.#connected();
 		const key = hexOf(codeHash);
-		this.#pendingCode.set(key, code);
+		// The array ALREADY HELD under this hash wins over the fresh copy revm hands
+		// over (the key IS the content hash, so they are the same bytes). For a
+		// contract that was merely called, `setAccount` writes nothing, so indexing the
+		// fresh copy would keep a second copy of its code alive beside the one in the
+		// node's code map. (The index is derived and may still hold an array the map
+		// has since replaced, after a `loadState` or an `evm_revert`: at most one
+		// spare copy per distinct code, until the next miss rebuilds it.)
+		const held = this.#byCodeHash.get(key);
+		this.#pendingCode.set(key, held ?? code);
 		// A hash that was absent a moment ago exists now, so the negative cache must
 		// forget it or a contract created inside this transaction would read as EMPTY
 		// code in the next one.
 		this.#absentCodeHashes.delete(key);
-		this.#byCodeHash.set(key, code);
+		if (held === undefined) this.#byCodeHash.set(key, code);
 	}
 
 	setStorage(address: Address, slot: Bytes32, value: Bytes32): void {
