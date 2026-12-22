@@ -155,31 +155,31 @@ importers:
         specifier: ^0.2.0
         version: 0.2.0
       '@ethereumjs/block':
-        specifier: ^10.1.2
+        specifier: ~10.1.2
         version: 10.1.2
       '@ethereumjs/common':
-        specifier: ^10.1.2
+        specifier: ~10.1.2
         version: 10.1.2
       '@ethereumjs/evm':
-        specifier: ^10.1.2
+        specifier: ~10.1.2
         version: 10.1.2
       '@ethereumjs/mpt':
-        specifier: ^10.1.2
+        specifier: ~10.1.2
         version: 10.1.2
       '@ethereumjs/rlp':
-        specifier: ^10.1.2
+        specifier: ~10.1.2
         version: 10.1.2
       '@ethereumjs/statemanager':
-        specifier: ^10.1.2
+        specifier: ~10.1.2
         version: 10.1.2
       '@ethereumjs/tx':
-        specifier: ^10.1.2
+        specifier: ~10.1.2
         version: 10.1.2
       '@ethereumjs/util':
-        specifier: ^10.1.2
+        specifier: ~10.1.2
         version: 10.1.2
       '@ethereumjs/vm':
-        specifier: ^10.1.2
+        specifier: ~10.1.2
         version: 10.1.2
       '@noble/hashes':
         specifier: ^2.2.0
