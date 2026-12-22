@@ -53,9 +53,9 @@ jobs:
     # `playwright install` before running a test. Move this forward together with
     # a Playwright that supports the newer image.
     runs-on: ubuntu-24.04
-    # A green job takes about 3 to 4 minutes. Without this, a stalled step (the
-    # webkit `install browser` step once hung for over 25 minutes) holds the job
-    # for GitHub's six-hour default; 20 turns that into a fast red a re-run clears.
+    # A green job takes about 5 to 6 minutes. Without this, a stalled step holds the
+    # job for GitHub's six-hour default. (The one that used to stall, installing the
+    # browser's system packages, has its own limit and retry now.)
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -72,7 +72,7 @@ jobs:
       - run: pnpm build
 
       - name: install browser
-        run: pnpm --filter webevm exec playwright install --with-deps ${{ matrix.browser }}
+        run: scripts/ci-install-browser.sh ${{ matrix.browser }}
 
       # Correctness + honesty suite: differential conformance vs a trie-backed
       # @ethereumjs/vm reference, GeneralStateTests, the viem surface, persistence
