@@ -80,24 +80,16 @@ const A2 = addr(2);
 
 /**
  * The layout the node SHIPPED before the overlay change: `SimpleStateManager`'s
- * one flat `${address}_${slot}` map, copied whole by every checkpoint, plus the
- * prefix-scan `clearStorage` the node had to add on top of upstream's no-op.
+ * one flat `${address}_${slot}` map. Since `@ethereumjs/statemanager` 10.2 its
+ * checkpoints are an undo log rather than copies, and its `clearStorage` works, so
+ * the node's own prefix scan is no longer added here (it would bypass that log).
  *
- * FROZEN ON PURPOSE. It is the oracle the randomised differential compares
+ * NOT OURS, ON PURPOSE. It is the oracle the randomised differential compares
  * against, so it must keep answering the way the old node did even after
  * `src/state-manager.ts` moves on; taking it from the shipped class instead would
  * compare the new layout against itself and pass vacuously.
  */
 export class FlatReferenceStateManager extends SimpleStateManager {
-	override async clearStorage(address?: Address): Promise<void> {
-		if (address === undefined) return;
-		const top = this.topStorageStack();
-		const prefix = `${address.toString()}_`;
-		for (const key of top.keys()) {
-			if (key.startsWith(prefix)) top.delete(key);
-		}
-	}
-
 	/** `{'0xaddr_0xslot': '0xvalue'}` — the shape both layouts are diffed in. */
 	dumpFlat(): Record<string, string> {
 		const out: Record<string, string> = {};
@@ -118,20 +110,18 @@ export class FlatReferenceStateManager extends SimpleStateManager {
  * they can fail against.
  */
 export class NaiveSharedInnerMapStateManager extends SimpleStateManager {
-	// No field initialiser: the base constructor calls checkpointSync() before a
-	// subclass field would run. Same trap as src/state-manager.ts documents.
-	declare naiveFrames: Map<string, Map<string, Uint8Array>>[];
+	naiveFrames: Map<string, Map<string, Uint8Array>>[] = [new Map()];
 
-	protected override checkpointSync(): void {
+	protected override topAccountStack() {
+		return this.accountStack[this.accountStack.length - 1];
+	}
+	protected override topCodeStack() {
+		return this.codeStack[this.codeStack.length - 1];
+	}
+	override async checkpoint(): Promise<void> {
 		this.accountStack.push(new Map(this.topAccountStack()));
 		this.codeStack.push(new Map(this.topCodeStack()));
-		const frames = this.naiveFrames as
-			| Map<string, Map<string, Uint8Array>>[]
-			| undefined;
-		if (frames === undefined) {
-			this.naiveFrames = [new Map()];
-			return;
-		}
+		const frames = this.naiveFrames;
 		frames.push(new Map(frames[frames.length - 1])); // shares every inner map
 	}
 	override async commit(): Promise<void> {

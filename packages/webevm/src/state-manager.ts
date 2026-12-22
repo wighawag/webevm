@@ -3,9 +3,11 @@
  * `computeStateRoot: true` node runs on it too and derives its trie from it
  * (./derived-trie.ts, ADR 0014).
  *
- * `@ethereumjs/statemanager@10.1.2`'s `SimpleStateManager` keeps storage in ONE
- * FLAT `Map` keyed `` `${address}_${slot}` ``, and `checkpointSync()` pushes a
- * full COPY of it. `@ethereumjs/evm` checkpoints once per MESSAGE FRAME, so every
+ * `SimpleStateManager` as it was in `@ethereumjs/statemanager` 10.1 kept storage
+ * in ONE FLAT `Map` keyed `` `${address}_${slot}` ``, and every checkpoint pushed a
+ * full COPY of it. (10.2 replaced the copies with an undo log over one live map.
+ * This class is still needed for the rest: storage per account, the packed keys,
+ * and stacks the change set and the revm store read by level.) `@ethereumjs/evm` checkpoints once per MESSAGE FRAME, so every
  * transaction pays `frames + 1` copies of ALL of state, and `clearStorage` (which
  * the EVM calls on every contract creation) can only be a prefix scan of the whole
  * map. Measured end to end: four ordinary transactions cost 289 ms at 100,000
@@ -18,7 +20,7 @@
  * a checkpoint pushes a **storage overlay** — one checkpoint's worth of CHANGE —
  * rather than copying anything:
  *
- * - `checkpointSync()` pushes an EMPTY overlay: O(1), whatever state holds.
+ * - `checkpoint()` pushes an EMPTY overlay: O(1), whatever state holds.
  * - `putStorage` writes into the TOP overlay only.
  * - `getStorage` walks the overlay stack DOWNWARDS until it finds the slot, or an
  *   overlay that cleared the account (which hides every overlay below it).
@@ -75,24 +77,29 @@
  * honest-edge convention exists to prevent, so any remaining reader now gets a
  * loud error naming the replacement instead of a believable zero.
  *
- * ## The field-initialiser trap, which will bite the next person
+ * ## The checkpoint contract is OURS, whole
  *
- * `SimpleStateManager`'s CONSTRUCTOR calls `this.checkpointSync()`. A subclass
- * field declaration runs AFTER `super()` returns, so `storageOverlays = []` would
- * overwrite whatever that first checkpoint created. There is therefore NO field
- * declaration for it: it is created lazily inside the override.
+ * Nothing here depends on how upstream implements a checkpoint. This class owns
+ * `checkpoint`, `commit` and `revert`, the shape of `accountStack` / `codeStack`
+ * (bottom to top, one map per level) and what "top" means. It used to override
+ * upstream's protected `checkpointSync()` and rely on the base constructor
+ * calling it. 10.2.0 removed that hook in a minor release, and every engine broke
+ * on a fresh install.
  *
- * ## `clearStorage` is also an upstream-bug fix, and still is
+ * What is still inherited must reach state only through what is overridden. That
+ * has to be checked at every upgrade, because a method upstream ADDS is inherited
+ * silently and reads upstream's own maps: 10.2 added `getStorageSync` and
+ * `putStorageSync`, which its opt-in binary interpreter runs SLOAD and SSTORE
+ * through. The spec
+ * `test/state-manager-contract.spec.ts` lists every inherited method, and fails
+ * on one it does not know.
  *
- * `SimpleStateManager` ships `clearStorage` as `async clearStorage() { }`: an
- * empty body taking NO parameter, while the `StateManagerInterface` it implements
- * declares `clearStorage(address)`. A zero-parameter method satisfies a
- * one-parameter interface member, so TypeScript never flagged it and the address
- * argument is silently dropped. `@ethereumjs/evm` calls it on EVERY contract
- * creation (`evm.js:555`) precisely to guarantee a fresh contract starts with
- * empty storage, so with the upstream no-op a contract created at an address that
- * already holds storage INHERITS it. Reported upstream; see
- * `docs/adr/0007-we-override-simplestatemanagers-no-op-clearstorage.md`.
+ * ## `clearStorage`
+ *
+ * Until 10.2, `SimpleStateManager.clearStorage` was an empty body, so a contract
+ * created at an address that already held storage INHERITED it
+ * (`docs/adr/0007-we-override-simplestatemanagers-no-op-clearstorage.md`). It is
+ * fixed upstream; the override stays because the storage it clears is ours.
  *
  * WHY AN OVERRIDE RATHER THAN A `pnpm patch`: a patch would fix only THIS repo's
  * own test runs. `webevm` is a library, so a consumer resolves
@@ -155,12 +162,10 @@
  * reverted: a cost rule, not a correctness one.
  *
  * THE PRIOR IS READ FROM THE LEVEL BELOW, NOT FROM THE LEVEL BEING WRITTEN, and
- * that is what makes it immune to an in-place mutation inside a checkpoint
- * (`@ethereumjs/vm` mutates the `Account` object it got and then `putAccount`s
- * it). At the BOTTOM level there is no level below, so the prior is the map's
- * current value, and {@link getAccount} hands out a COPY there so that no caller
- * can mutate it before the write arrives. See {@link getAccount} for the
- * decision and its measured cost.
+ * that is what makes it the value from before the level opened, however often the
+ * level has written the key since. At the BOTTOM level there is no level below, so the prior is the map's
+ * current value, and {@link getAccount} hands out copies so that no caller can
+ * mutate it before the write arrives.
  */
 import {SimpleStateManager} from '@ethereumjs/statemanager';
 import type {AccountFields} from '@ethereumjs/common';
@@ -288,9 +293,8 @@ export function mergeChangeSetOlderWins(
 }
 
 /**
- * A copy of an `Account` that shares no mutable state with it: the same trick
- * `checkpointSync()` uses (upstream's, kept byte for byte), which copies the
- * instance's own fields onto a fresh object of the same prototype. The fields are
+ * A copy of an `Account` that shares no mutable state with it: upstream's own
+ * trick, which copies the instance's own fields onto a fresh object of the same prototype. The fields are
  * bigints and `Uint8Array`s that are REPLACED rather than mutated, so a shallow
  * copy is independent. Exported for the node, which hands a sealed record's
  * account to the engine for a historical call (`historicalEntries`).
@@ -313,31 +317,31 @@ const STORAGE_STACK_IS_GONE =
 export class OverlayStorageStateManager extends SimpleStateManager {
 	/**
 	 * The overlay stack, bottom (committed state) to top (the innermost open
-	 * checkpoint). Always non-empty: the base constructor's `checkpointSync()`
-	 * seeds it.
+	 * checkpoint). Always non-empty: the constructor seeds it.
 	 *
 	 * Public for the same reason `accountStack` and `codeStack` are: the revm store
 	 * reads AND WRITES state SYNCHRONOUSLY and `StateManagerInterface` is async
 	 * throughout (ADR 0005). Prefer {@link storageAt} / {@link liveStorage} /
 	 * {@link setStorageAt} / {@link clearStorageAt} over walking this by hand.
-	 *
-	 * NO INITIALISER — see the header's field-initialiser trap.
 	 */
-	declare storageOverlays: StorageOverlay[];
+	storageOverlays: StorageOverlay[] = [emptyOverlay()];
 
 	/**
 	 * The change set PER CHECKPOINT LEVEL, parallel to `accountStack` (index 0 is
 	 * the OPEN RECORD). `undefined` as a whole means recording is OFF, which is the
 	 * default and costs nothing; an `undefined` entry means that level has written
-	 * nothing yet. NO INITIALISER, for the header's field-initialiser trap: the
-	 * base constructor's `checkpointSync()` runs before any field would.
+	 * nothing yet.
 	 */
-	declare private changeLevels: (ChangeSet | undefined)[] | undefined;
+	private changeLevels: (ChangeSet | undefined)[] | undefined;
 	/** > 0 while a pure read runs: see {@link withChangeSetsSuspended}. */
-	declare private changeSetsSuspended: number | undefined;
+	private changeSetsSuspended: number | undefined;
 
 	constructor(opts?: ConstructorParameters<typeof SimpleStateManager>[0]) {
 		super(opts);
+		// OUR stacks, not whatever shape the base constructor gave them: bottom
+		// (committed state) to top (the innermost open checkpoint).
+		this.accountStack = [new Map()];
+		this.codeStack = [new Map()];
 		// The base constructor assigned `this.storageStack = []`. Replace that own
 		// property with a throwing accessor, so a reader that has not been migrated
 		// fails loudly here instead of reporting an empty storage map as truth. The
@@ -356,37 +360,30 @@ export class OverlayStorageStateManager extends SimpleStateManager {
 	// --- the checkpoint contract --------------------------------------------
 
 	/**
-	 * Push a frame. Accounts and code exactly as upstream (they are not what this
-	 * class re-layers, and copying them byte-for-byte keeps the diff honest);
-	 * storage pushes an EMPTY overlay, which copies nothing at any state size.
+	 * The CURRENT level of accounts and of code: the top of each stack. Overridden
+	 * because upstream's (10.2 on) is index 0, its single live map, and everything
+	 * inherited that reads accounts or code goes through these two.
 	 */
-	protected override checkpointSync(): void {
-		const newTopA = new Map(this.topAccountStack());
-		for (const [address, account] of newTopA) {
-			newTopA.set(
-				address,
-				account !== undefined
-					? Object.assign(
-							Object.create(Object.getPrototypeOf(account)),
-							account,
-						)
-					: undefined,
-			);
-		}
-		this.accountStack.push(newTopA);
+	protected override topAccountStack() {
+		return this.accountStack[this.accountStack.length - 1];
+	}
+	protected override topCodeStack() {
+		return this.codeStack[this.codeStack.length - 1];
+	}
+
+	/**
+	 * Push a level. Accounts and code copy their map (they are not what this class
+	 * re-layers); storage pushes an EMPTY overlay, which copies nothing at any
+	 * state size. The maps SHARE their `Account` objects, which is safe because a
+	 * stored one is never handed out or mutated: see {@link getAccount}.
+	 */
+	override async checkpoint(): Promise<void> {
+		this.accountStack.push(new Map(this.topAccountStack()));
 		this.codeStack.push(new Map(this.topCodeStack()));
 		// A new level records nothing until it writes (lazy), so a frame that only
 		// reads allocates nothing here.
 		this.changeLevels?.push(undefined);
-		// First call comes from the BASE constructor, before any subclass field
-		// could have run. `as ... | undefined` because the declared type says it is
-		// always there, and at this one instant it is not.
-		const overlays = this.storageOverlays as StorageOverlay[] | undefined;
-		if (overlays === undefined) {
-			this.storageOverlays = [emptyOverlay()];
-			return;
-		}
-		overlays.push(emptyOverlay());
+		this.storageOverlays.push(emptyOverlay());
 	}
 
 	/**
@@ -696,7 +693,7 @@ export class OverlayStorageStateManager extends SimpleStateManager {
 	// methods below, which record the prior first. The async `StateManagerInterface`
 	// writers are wrappers over them; `src/revm-state-store.ts` calls them directly
 	// (it cannot await). Upstream's writers, enumerated from
-	// `@ethereumjs/statemanager@10.1.2`'s `SimpleStateManager`: `putAccount`,
+	// `@ethereumjs/statemanager@10.2.0`'s `SimpleStateManager`: `putAccount`,
 	// `deleteAccount`, `modifyAccountFields` and `putCode` (which writes the code
 	// map and then the account's `codeHash`). All four are overridden.
 
@@ -704,7 +701,8 @@ export class OverlayStorageStateManager extends SimpleStateManager {
 	 * Write one account SYNCHRONOUSLY, by key, into the TOP level: the account
 	 * twin of {@link setStorageAt}, for revm's synchronous commit callback. The key
 	 * is `address.toString()` (`0x`, lowercase), the upstream stack's key.
-	 * `undefined` tombstones the account, as upstream's `putAccount` does.
+	 * `undefined` tombstones the account, as upstream's `putAccount` does. The
+	 * object is KEPT, not copied: the caller hands it over.
 	 */
 	setAccountAt(addressKey: string, account: Account | undefined): void {
 		this.recordAccountPrior(addressKey);
@@ -732,46 +730,34 @@ export class OverlayStorageStateManager extends SimpleStateManager {
 	}
 
 	/**
-	 * Read one account, handing out a COPY WHEN NO CHECKPOINT IS OPEN.
+	 * Read one account: a COPY, always, as {@link putAccount} stores one. A stored
+	 * `Account` therefore never escapes and is never mutated.
 	 *
-	 * THE HAZARD: upstream returns the object stored IN the top account map.
-	 * Inside a checkpoint that is harmless, because a level holds copies and the
-	 * change set reads a write's prior from the level below. At the BOTTOM level
-	 * (where the `evm_set*` cheats, `refuseIfSenderCannotSend` and every RPC read
-	 * run) there is no level below: a caller that edits the object and then calls
-	 * `putAccount` (the node's `mutateAccount`, upstream `modifyAccountFields`,
-	 * reached from `putCode`) has overwritten the prior before any write hook
-	 * runs, and the record would hold the NEW value as the old one.
+	 * That is upstream's own rule since 10.2, and `@ethereumjs/evm` / `vm` are
+	 * written against it. Two things here rest on it: levels may share `Account`
+	 * objects ({@link checkpoint}), and a caller that edits what it was given
+	 * before writing it back (the node's `mutateAccount`) cannot overwrite the
+	 * prior the change set is about to record.
 	 *
-	 * DECISION (state-change-set-capture, 2026-09-28): close it at the seam, by
-	 * copying at the bottom level only, and regardless of whether change sets are
-	 * on, so aliasing semantics do not depend on an internal flag. Rejected: fixing
-	 * `mutateAccount` alone (upstream `modifyAccountFields` does the same);
-	 * recording the prior on the first bottom-level READ (it would put every
-	 * `eth_getBalance`'d key in the record, a superset the history would then
-	 * store per block); copying at every level (the default engine's hot path runs
-	 * inside checkpoints and needs no copy). MEASURED COST: one object allocation
-	 * per bottom-level read, which is only RPC reads and cheats, never the
-	 * interpreter; see
-	 * `docs/spikes/state-change-set-capture/measurements.md`.
+	 * It used to copy only with no checkpoint open, because upstream 10.1 handed
+	 * out the stored object and copied every account at every checkpoint instead.
 	 */
 	override async getAccount(address: Address): Promise<Account | undefined> {
 		const account = this.topAccountStack().get(address.toString());
-		if (account === undefined || this.accountStack.length > 1) return account;
-		return copyAccount(account);
+		return account && copyAccount(account);
 	}
 
 	override async putAccount(
 		address: Address,
 		account?: Account | undefined,
 	): Promise<void> {
-		this.setAccountAt(address.toString(), account);
+		this.setAccountAt(address.toString(), account && copyAccount(account));
 	}
 
 	/**
 	 * Read-modify-write of named fields. Overridden rather than inherited so the
 	 * write provably goes through {@link putAccount} and the read through
-	 * {@link getAccount}'s bottom-level copy, instead of depending on upstream's
+	 * {@link getAccount}'s copy, instead of depending on upstream's
 	 * `modifyAccountFields` helper keeping that shape.
 	 */
 	override async modifyAccountFields(
@@ -938,6 +924,38 @@ export class OverlayStorageStateManager extends SimpleStateManager {
 	}
 
 	/**
+	 * The SYNCHRONOUS storage accessors. `@ethereumjs/evm` 10.2's binary interpreter
+	 * runs SLOAD and SSTORE through them. It is off by default, and the node does not
+	 * turn it on, but `BINARY_EVM=1` in a Node process does. The inherited ones would
+	 * then read and write upstream's flat storage map and bypass the overlays. (`getOriginalStorageSync` is inherited and correct: it reads
+	 * through this one. So are `getBinaryAccountSync` and `getCodeSync`, which read
+	 * through {@link topAccountStack} and {@link topCodeStack}.)
+	 */
+	override getStorageSync(
+		addressBytes: Uint8Array,
+		slotBytes32: Uint8Array,
+	): Uint8Array {
+		return (
+			this.storageAt(packAddressKey(addressBytes), packSlotKey(slotBytes32)) ??
+			new Uint8Array(0)
+		);
+	}
+
+	/** The EVM passes `value` in shortest form, as {@link setStorageAt} needs. */
+	override putStorageSync(
+		addressBytes: Uint8Array,
+		slotBytes32: Uint8Array,
+		value: Uint8Array,
+	): boolean {
+		this.setStorageAt(
+			packAddressKey(addressBytes),
+			packSlotKey(slotBytes32),
+			value,
+		);
+		return true;
+	}
+
+	/**
 	 * Delete every storage slot belonging to `address`. O(THAT ACCOUNT) — in fact
 	 * O(1): drop this overlay's own writes for it and tombstone it, which hides
 	 * every overlay below. The flat layout could only prefix-scan the whole map,
@@ -945,25 +963,15 @@ export class OverlayStorageStateManager extends SimpleStateManager {
 	 *
 	 * Revert-safe by construction: both effects live in the TOP overlay, so a
 	 * clear inside a checkpoint that is later reverted disappears with it.
-	 *
-	 * The parameter is OPTIONAL for an irritating reason that is itself a symptom
-	 * of the upstream bug: the base class declares `clearStorage()` with ZERO
-	 * parameters, and TypeScript refuses an override that ADDS a required one
-	 * (TS2416). Callers reaching us through `StateManagerInterface` always pass an
-	 * address, because THAT declares `clearStorage(address)`. A no-argument call
-	 * keeps the base's do-nothing behaviour rather than guessing which account was
-	 * meant.
 	 */
-	override async clearStorage(address?: Address): Promise<void> {
-		if (address === undefined) return;
+	override async clearStorage(address: Address): Promise<void> {
 		this.clearStorageAt(packAddressKey(address.bytes));
 	}
 
 	/**
 	 * Delete an account AND the storage that belonged to it.
 	 *
-	 * THE STORAGE HALF IS OURS, and it is the second gap in the same upstream
-	 * shape as the `clearStorage` no-op above. `SimpleStateManager.deleteAccount`
+	 * THE STORAGE HALF IS OURS. `SimpleStateManager.deleteAccount`
 	 * tombstones the account and never touches storage — it has no per-account
 	 * index to clear with — so a `SELFDESTRUCT` (or an EIP-161 empty-account
 	 * clearing) left every slot of the dead account READABLE at its address, and

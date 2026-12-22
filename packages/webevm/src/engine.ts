@@ -10,9 +10,9 @@
  * rather than in the node above the seam — the checkpoint/revert and the EIP-2929
  * warm/access reset are both requirements of this EVM, not of "a read". An engine
  * that is structurally incapable of committing (revm's `call`) needs neither, and
- * the checkpoint is not free: `SimpleStateManager.checkpointSync()` copies all
- * three state maps and clones every account (0.384 ms per call at 2002 accounts,
- * larger than the whole revm read it would be wrapping). See
+ * the checkpoint is not free: it copies the account and code maps (when it also
+ * cloned every account, 0.384 ms per call at 2002 accounts, larger than the whole
+ * revm read it would be wrapping). See
  * `docs/adr/0005-revm-reads-the-nodes-state-through-simplestatemanagers-stacks.md`.
  *
  * The same rule decides where the TRANSACTION half's ethereumjs-specific settings
@@ -97,7 +97,7 @@ export function createEthereumjsEngine(deps: {
 						: {
 								// A TOP-LEVEL READ REFUSED BEFORE IT EXECUTED records nothing.
 								// `beforeMessage` fires BEFORE `_executeCall` moves the value
-								// (`@ethereumjs/evm` 10.1.2 `evm.js`), so for a value the sender
+								// (`@ethereumjs/evm` 10.2.0 `evm.js`), so for a value the sender
 								// cannot afford the listener has already seen the top-level frame,
 								// which then exits without running a single opcode. revm-wasm
 								// reports that case as a validation error with an empty list, and
@@ -116,7 +116,7 @@ export function createEthereumjsEngine(deps: {
 				// ...AND AFTER IT, for the transaction that follows. Two leftovers, both
 				// measured by `test/helpers/read-purity.ts`:
 				//  - the journal. `runTx` STARTS with `journal.cleanup()` (`@ethereumjs/vm`
-				//    10.1.2, `runTx.js`), which is EIP-161's end-of-transaction cleanup: it
+				//    10.2.0, `runTx/inner.js`), which is EIP-161's end-of-transaction cleanup: it
 				//    DELETES every touched account that is empty. So the touched set a read
 				//    left behind made the next transaction delete an empty account (a
 				//    genesis or cheat-made one, or a precompile) the read had merely called,
@@ -228,7 +228,7 @@ const REFUSED_BEFORE_EXECUTION: ReadonlySet<string> = new Set([
  * engine's half of `recordCallsTo` / `recordedCalls`
  * (`docs/adr/0018-console-log-is-observed-never-answered.md`).
  *
- * THROUGH `beforeMessage`, which `@ethereumjs/evm` 10.1.2 emits from `runCall`
+ * THROUGH `beforeMessage`, which `@ethereumjs/evm` 10.2.0 emits from `runCall`
  * for EVERY frame, top-level and nested, BEFORE the frame's checkpoint, so a
  * frame that later reverts (or sits inside one that does) is seen. The nested
  * refusals (depth over 1024, a value the caller cannot afford) happen in the
