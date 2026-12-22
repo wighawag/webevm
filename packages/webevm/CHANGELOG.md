@@ -1,5 +1,15 @@
 # embedded-eth-node
 
+## 0.13.0
+
+### Minor Changes
+
+- a21e1d1: webevm now runs on `@ethereumjs` 10.2 (`~10.2.0`, was `~10.1.2`). Execution, gas and dumps do not change, on any engine.
+
+  **The default entry is larger:** 527.9 KB raw / 160.9 KB gzipped, from 463.1 / 140.2. The growth is in the `@ethereumjs` packages and their `@noble` dependencies.
+
+  The node's state manager no longer depends on how `SimpleStateManager` implements checkpoints, which is what broke in 10.2.0.
+
 ## 0.12.1
 
 ### Patch Changes
