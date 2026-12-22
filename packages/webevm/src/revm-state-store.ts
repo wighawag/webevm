@@ -37,7 +37,7 @@
  *    overlay stack live for the same reason.
  * 2. **The ACCOUNT and CODE key format is the state manager's, not ours**, and
  *    must be reproduced byte for byte: `address.toString()`, `0x`-prefixed
- *    lowercase hex, because those two stacks are `SimpleStateManager`'s. THE
+ *    lowercase hex, the format those two stacks keep from `SimpleStateManager`. THE
  *    STORAGE KEY IS THE NODE'S (ADR 0009) and is PACKED — two bytes per UTF-16
  *    code unit — which is worth 70-73% of every cold access. It is built by
  *    `src/storage-keys.ts`, the SAME module `src/state-manager.ts` builds it
@@ -174,10 +174,10 @@ export function assertStateShape(
 		) {
 			throw new Error(
 				`${entry}: the state manager does not have the expected ` +
-					`SimpleStateManager.${name} (a non-empty array of Maps). The ${engine} engine ` +
+					`${name} (a non-empty array of Maps). The ${engine} engine ` +
 					`reads the node's state through those stacks — see ` +
 					`docs/adr/0005-revm-reads-the-nodes-state-through-simplestatemanagers-stacks.md. ` +
-					`Check the @ethereumjs/statemanager version.`,
+					`See src/state-manager.ts.`,
 			);
 		}
 	}

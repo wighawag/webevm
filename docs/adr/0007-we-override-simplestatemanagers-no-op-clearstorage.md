@@ -63,6 +63,6 @@ The original wording, for the record: when upstream fixes it and we bump past th
 
 ## Amended 2026-12-22: upstream fixed its half, and the override stays
 
-`@ethereumjs/statemanager` 10.2.0 gave `SimpleStateManager.clearStorage` a body that clears the account's storage, so the bug this ADR works around is gone upstream. Our override stays, for a different reason: the storage it clears is ours (ADR 0009), not the map upstream's method knows about. `deleteAccount` still leaves storage behind upstream, so that half is unchanged.
+`@ethereumjs/statemanager` 10.1.3 gave `SimpleStateManager.clearStorage` a body that clears the account's storage, so the bug this ADR works around is gone upstream. Our override stays, for a different reason: the storage it clears is ours (ADR 0009), not the map upstream's method knows about. `deleteAccount` still leaves storage behind upstream, so that half is unchanged.
 
-The same release replaced the checkpoint copies with an undo log and removed the `checkpointSync()` hook our subclass overrode. `OverlayStorageStateManager` now owns `checkpoint`, `commit`, `revert` and the meaning of its stacks outright, and overrides the synchronous storage accessors 10.2 added. `test/state-manager-contract.spec.ts` lists what is still inherited and why each method is safe.
+10.2.0 then replaced the checkpoint copies with an undo log and removed the `checkpointSync()` hook our subclass overrode. `OverlayStorageStateManager` now owns `checkpoint`, `commit`, `revert` and the meaning of its stacks outright, and overrides the synchronous storage accessors 10.2 added. `test/state-manager-contract.spec.ts` lists what is still inherited and why each member is safe.

@@ -16,8 +16,8 @@
  * 1. **Five checkpoint/commit/revert semantics**, the ones the spike ran against
  *    four candidate layouts. The control fails three of them.
  * 2. **A 20,000-operation randomised differential** against
- *    {@link FlatReferenceStateManager} — the layout the node SHIPPED before this
- *    change, frozen here — comparing every read and a full storage snapshot every
+ *    {@link FlatReferenceStateManager} — upstream's own flat layout, as installed,
+ *    which shares no code with ours — comparing every read and a full storage snapshot every
  *    500 operations. This is what proves the new layout ANSWERS identically
  *    rather than merely being faster. The control diverges on the same sequence.
  * 3. **The structural claims**: a checkpoint copies no storage, and

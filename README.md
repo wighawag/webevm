@@ -390,7 +390,7 @@ EIP-161 empty-account clearing) takes the account's storage with it, so a
 destroyed contract's slots read `0` and `dumpState` stops carrying them. Neither
 case lets a new contract *inherit* old storage, which is the part that would
 silently corrupt results. `@ethereumjs/statemanager`'s own
-`SimpleStateManager.deleteAccount` leaves storage where it was, and before 10.2 its
+`SimpleStateManager.deleteAccount` leaves storage where it was, and before 10.1.3 its
 `clearStorage` did nothing, so the node overrides both
 ([ADR 0007](docs/adr/0007-we-override-simplestatemanagers-no-op-clearstorage.md)).
 
@@ -676,7 +676,7 @@ Caveats, all of them real:
   works as-is.
 - **What you pay if you never opt in: nothing you ship.** `revm-wasm` is a plain
   dependency, so a JS-only consumer downloads its install bytes but bundles
-  **zero** of them — the default entry point is 527.8 KB raw / 160.9 KB gzip and
+  **zero** of them — the default entry point is 527.9 KB raw / 160.9 KB gzip and
   the benchmark suite asserts both that bound and that `revm-wasm` is absent from
   the default entry's module graph. Opting in adds the `.wasm` itself: 1.17 MB
   raw, 413 KB gzipped, fetched or bundled only by

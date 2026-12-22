@@ -42,8 +42,8 @@
  * (`src/revm-state-store.ts`) builds its keys with the same two functions and a
  * silent disagreement between the two would read as ZERO rather than as an error.
  *
- * ACCOUNTS AND CODE ARE NOT AFFECTED: those stacks are `SimpleStateManager`'s and
- * stay keyed `address.toString()`. Neither is `dumpState`'s output, which stays
+ * ACCOUNTS AND CODE ARE NOT AFFECTED: their stacks keep `SimpleStateManager`'s key
+ * format, `address.toString()`. Neither is `dumpState`'s output, which stays
  * `0x`-hex — {@link OverlayStorageStateManager.liveStorage} converts on the way
  * out.
  *
@@ -86,17 +86,17 @@
  * calling it. 10.2.0 removed that hook in a minor release, and every engine broke
  * on a fresh install.
  *
- * What is still inherited must reach state only through what is overridden. That
- * has to be checked at every upgrade, because a method upstream ADDS is inherited
- * silently and reads upstream's own maps: 10.2 added `getStorageSync` and
- * `putStorageSync`, which its opt-in binary interpreter runs SLOAD and SSTORE
- * through. The spec
- * `test/state-manager-contract.spec.ts` lists every inherited method, and fails
- * on one it does not know.
+ * What is still inherited must reach state only through what is overridden, and
+ * that has to be checked at every upgrade, because a method upstream ADDS arrives
+ * without a compile error. One that reads the flat storage map throws (the section
+ * above). One that reads `accountStack[0]` or `codeStack[0]` directly, upstream's
+ * live map since 10.2, would answer from OUR bottom level, silently. The spec
+ * `test/state-manager-contract.spec.ts` lists what is inherited and fails on
+ * anything it does not know.
  *
  * ## `clearStorage`
  *
- * Until 10.2, `SimpleStateManager.clearStorage` was an empty body, so a contract
+ * Until 10.1.3, `SimpleStateManager.clearStorage` was an empty body, so a contract
  * created at an address that already held storage INHERITED it
  * (`docs/adr/0007-we-override-simplestatemanagers-no-op-clearstorage.md`). It is
  * fixed upstream; the override stays because the storage it clears is ours.
@@ -409,18 +409,13 @@ export class OverlayStorageStateManager extends SimpleStateManager {
 	 */
 	override async commit(): Promise<void> {
 		// Refused BEFORE anything moves, so a refusal leaves the stacks as they were.
+		this.refuseWithNoCheckpointOpen('commit');
 		this.refuseCommitIntoBottomWhileSuspended();
 		this.accountStack.splice(-2, 1);
 		this.codeStack.splice(-2, 1);
 		const overlays = this.storageOverlays;
 		const top = overlays[overlays.length - 1];
 		const below = overlays[overlays.length - 2];
-		if (top === undefined || below === undefined) {
-			throw new Error(
-				'webevm: commit() with no open storage checkpoint below the ' +
-					'top one. Every commit must be preceded by a checkpoint.',
-			);
-		}
 		// After the `pop()` below, `below` is the bottom overlay exactly when the
 		// stack is two deep now.
 		const belowIsBottom = overlays.length === 2;
@@ -443,12 +438,26 @@ export class OverlayStorageStateManager extends SimpleStateManager {
 
 	/** Drop the top overlay. Everything written since the checkpoint goes with it. */
 	override async revert(): Promise<void> {
+		this.refuseWithNoCheckpointOpen('revert');
 		this.accountStack.pop();
 		this.codeStack.pop();
 		this.storageOverlays.pop();
 		// ...and the change set it recorded goes with it: a reverted write was never
 		// a change.
 		this.changeLevels?.pop();
+	}
+
+	/**
+	 * The bottom level is committed state, never a checkpoint to merge or drop.
+	 * Upstream ignores an unbalanced call; here it is a bug in the caller, and the
+	 * state must survive it.
+	 */
+	private refuseWithNoCheckpointOpen(operation: 'commit' | 'revert'): void {
+		if (this.storageOverlays.length < 2)
+			throw new Error(
+				`webevm: ${operation}() with no checkpoint open. ` +
+					`Every ${operation} must be preceded by a checkpoint.`,
+			);
 	}
 
 	// --- the change set (the open record) -------------------------------------
@@ -586,8 +595,8 @@ export class OverlayStorageStateManager extends SimpleStateManager {
 		const prior = this.accountStack[this.priorIndex()].get(
 			key as `0x${string}`,
 		);
-		// A COPY: the object may be handed to (and mutated by) somebody later, and
-		// the record must keep saying what it was.
+		// A COPY: the record leaves this class (`takeChangeSet`), and a stored
+		// account does not.
 		record.accounts.set(key, prior && copyAccount(prior));
 	}
 
@@ -926,10 +935,12 @@ export class OverlayStorageStateManager extends SimpleStateManager {
 	/**
 	 * The SYNCHRONOUS storage accessors. `@ethereumjs/evm` 10.2's binary interpreter
 	 * runs SLOAD and SSTORE through them. It is off by default, and the node does not
-	 * turn it on, but `BINARY_EVM=1` in a Node process does. The inherited ones would
-	 * then read and write upstream's flat storage map and bypass the overlays. (`getOriginalStorageSync` is inherited and correct: it reads
-	 * through this one. So are `getBinaryAccountSync` and `getCodeSync`, which read
-	 * through {@link topAccountStack} and {@link topCodeStack}.)
+	 * turn it on, but `BINARY_EVM=1` in a Node process does. The inherited ones go
+	 * to upstream's flat storage map, which throws here, so without these every
+	 * SLOAD and SSTORE would fail in that mode. (`getOriginalStorageSync` is
+	 * inherited and correct: it reads through this one. So are
+	 * `getBinaryAccountSync` and `getCodeSync`, which read through
+	 * {@link topAccountStack} and {@link topCodeStack}.)
 	 */
 	override getStorageSync(
 		addressBytes: Uint8Array,

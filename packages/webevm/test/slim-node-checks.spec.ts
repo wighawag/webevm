@@ -140,8 +140,8 @@ test('node honesty + correctness (receipts, gaps, persistence, state root)', asy
 	expect(c.workerEngine).toContain('createNode');
 
 	// (7) a CREATE never inherits storage that was already at its address.
-	// Upstream `SimpleStateManager.clearStorage()` is an empty no-op that drops its
-	// address argument, so without our override (src/state-manager.ts) a fresh
+	// Upstream `SimpleStateManager.clearStorage()` was, before 10.1.3, an empty no-op
+	// that dropped its address argument, so without our override (src/state-manager.ts) a fresh
 	// Counter deployed onto a seeded address returned 99 here instead of 0 —
 	// silently, with a success receipt.
 	for (const mode of ['none', 'trie'] as const) {

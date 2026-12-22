@@ -2,12 +2,15 @@
  * state-manager-contract.spec.ts: what `OverlayStorageStateManager` inherits
  * from upstream, held to a list.
  *
- * The node's storage is not where `SimpleStateManager` keeps its own, so an
- * inherited method that touches upstream's maps directly answers WRONG, silently.
- * Upstream adds such methods in minor releases: 10.2.0 added `getStorageSync` and
- * `putStorageSync`, which its opt-in binary interpreter uses. A new name
- * here means: read the method, override it if it touches state other than through
- * something overridden, and only then add it to the list.
+ * The node keeps state its own way, so something inherited that reaches upstream's
+ * own structures is wrong here, and it arrives with no compile error. If it reads
+ * the flat storage map it throws. If it reads `accountStack[0]` or `codeStack[0]`
+ * directly, it answers from the wrong level, silently.
+ *
+ * A failure here means: read what is new, override it if it touches state other
+ * than through something overridden, and only then add it to the list. What this
+ * CANNOT see is a changed body under a name already listed, so re-read those at
+ * every upgrade.
  *
  * No page: both classes run in the test runner's own process.
  */
@@ -27,7 +30,8 @@ const INHERITED = [
 	'getOriginalStorageSync',
 	// Goes through putAccount / deleteAccount, both overridden.
 	'putBinaryAccount',
-	// Go through the public interface only.
+	// Go through the public interface only. They hand `putStorage` 32-byte padded
+	// values, which would dump differently from ours; nothing in the node calls them.
 	'consumeBAL',
 	'consumeBALBatch',
 	// Hold no state, or throw "not implemented".
@@ -65,6 +69,23 @@ test('every method inherited from SimpleStateManager is a known one', () => {
 		(name) => !own.has(name),
 	);
 	expect(inherited.sort()).toEqual([...INHERITED].sort());
+});
+
+test('SimpleStateManager has no other place to inherit from, or keep state in', () => {
+	// A base class would hide its methods from the list above.
+	expect(Object.getPrototypeOf(SimpleStateManager.prototype)).toBe(
+		Object.prototype,
+	);
+	// Instance fields: a new one may be a new place state lives, or a method.
+	expect(Object.getOwnPropertyNames(new SimpleStateManager()).sort()).toEqual([
+		'_addrKeyCache',
+		'_undoStack',
+		'accountStack',
+		'codeStack',
+		'common',
+		'originalStorageCache',
+		'storageStack',
+	]);
 });
 
 const address = new Address(new Uint8Array(20).fill(0xaa));
@@ -150,4 +171,27 @@ test("upstream's binary interpreter runs on this state", async () => {
 		await sm.revert();
 		expect(await sm.getStorage(address, slot0)).toEqual(bytes(41));
 	}
+});
+
+test('an unbalanced commit or revert is refused, and the state survives it', async () => {
+	const sm = new OverlayStorageStateManager();
+	sm.enableChangeSets();
+	await sm.putAccount(address, new Account(0n, 5n));
+	await sm.putStorage(address, slot, bytes(1));
+	const intact = async () => {
+		expect((await sm.getAccount(address))?.balance).toBe(5n);
+		expect(await sm.getStorage(address, slot)).toEqual(bytes(1));
+	};
+	await expect(sm.commit()).rejects.toThrow(
+		/commit\(\) with no checkpoint open/,
+	);
+	await intact();
+	await expect(sm.revert()).rejects.toThrow(
+		/revert\(\) with no checkpoint open/,
+	);
+	await intact();
+	await sm.checkpoint();
+	await intact();
+	await sm.revert();
+	await intact();
 });
