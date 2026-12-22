@@ -23,6 +23,7 @@
     "---------------------- TEST ----------------------": "",
     "test": "pnpm -r test",
     "check:type-deps": "node scripts/check-type-deps.mjs packages/*",
+    "check:fresh-install": "node scripts/check-fresh-install.mjs",
     "---------------------- DEV ----------------------": "",
     "dev": "ldenv pnpm --filter './packages/*' dev",
     "build": "ldenv pnpm --filter './packages/*' build",
