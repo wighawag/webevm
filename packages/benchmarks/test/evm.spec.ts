@@ -522,6 +522,13 @@ const collected: Record<string, unknown>[] = [];
  * does not say what happened is the thing that change exists to remove. Still
  * zero bytes of `revm-wasm`.
  *
+ * `@ethereumjs` 10.1 -> 10.2 (2026-12-22): 463.1 -> 527.9 KB raw / 140.2 ->
+ * 160.9 KB gzip. All but 0.1 KB of it is upstream, spread over its packages and the
+ * `@noble` ones it uses (the largest single item is evm's opt-in binary
+ * interpreter, about 20 KB raw, which the node never turns on and which cannot be
+ * tree-shaken, `evm.js` importing it statically). The 0.1 KB is the state
+ * manager refusing an unbalanced commit or revert. Still zero bytes of any wasm engine.
+ *
  * Raw bytes are esbuild-deterministic, so that bound is exact. The gzip bound
  * carries 1% of slack because the zlib shipped with different Node builds does
  * not compress byte-identically, which is noise rather than growth.
@@ -536,7 +543,7 @@ const collected: Record<string, unknown>[] = [];
  * read 424.7. Run `pnpm build` before trusting this test, which is why the repo's
  * `verify` is `format:check && build && test`, in that order.
  */
-const DEFAULT_ENTRY_BASELINE = {rawKB: 463.1, gzipKB: 140.2};
+const DEFAULT_ENTRY_BASELINE = {rawKB: 527.9, gzipKB: 160.9};
 const GZIP_SLACK = 1.01;
 
 // Build + serve once for the whole file (the cut contains all backends).

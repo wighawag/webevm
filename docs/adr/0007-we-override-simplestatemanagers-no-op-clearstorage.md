@@ -60,3 +60,9 @@ Neither mode inherits storage, which is the property that matters. They are not 
 When upstream fixes it and we bump past the fixed version, this PART of the subclass can go — but the subclass itself stays, because ADR 0009 gave it a second job (the storage representation) that upstream has no equivalent for.
 
 The original wording, for the record: when upstream fixes it and we bump past the fixed version, this subclass can go, and the `'none'` branch can construct `SimpleStateManager` directly again. The test in `slim-node-checks` is what tells you it is safe: it asserts the BEHAVIOUR through the node's public surface, not our class, so it keeps passing if upstream's own implementation is correct. Do not delete the test with the subclass.
+
+## Amended 2026-12-22: upstream fixed its half, and the override stays
+
+`@ethereumjs/statemanager` 10.1.3 gave `SimpleStateManager.clearStorage` a body that clears the account's storage, so the bug this ADR works around is gone upstream. Our override stays, for a different reason: the storage it clears is ours (ADR 0009), not the map upstream's method knows about. `deleteAccount` still leaves storage behind upstream, so that half is unchanged.
+
+10.2.0 then replaced the checkpoint copies with an undo log and removed the `checkpointSync()` hook our subclass overrode. `OverlayStorageStateManager` now owns `checkpoint`, `commit`, `revert` and the meaning of its stacks outright, and overrides the synchronous storage accessors 10.2 added. `test/state-manager-contract.spec.ts` lists what is still inherited and why each member is safe.

@@ -16,8 +16,8 @@
  * 1. **Five checkpoint/commit/revert semantics**, the ones the spike ran against
  *    four candidate layouts. The control fails three of them.
  * 2. **A 20,000-operation randomised differential** against
- *    {@link FlatReferenceStateManager} — the layout the node SHIPPED before this
- *    change, frozen here — comparing every read and a full storage snapshot every
+ *    {@link FlatReferenceStateManager} — upstream's own flat layout, as installed,
+ *    which shares no code with ours — comparing every read and a full storage snapshot every
  *    500 operations. This is what proves the new layout ANSWERS identically
  *    rather than merely being faster. The control diverges on the same sequence.
  * 3. **The structural claims**: a checkpoint copies no storage, and
@@ -80,24 +80,16 @@ const A2 = addr(2);
 
 /**
  * The layout the node SHIPPED before the overlay change: `SimpleStateManager`'s
- * one flat `${address}_${slot}` map, copied whole by every checkpoint, plus the
- * prefix-scan `clearStorage` the node had to add on top of upstream's no-op.
+ * one flat `${address}_${slot}` map. Since `@ethereumjs/statemanager` 10.2 its
+ * checkpoints are an undo log rather than copies, and its `clearStorage` works, so
+ * the node's own prefix scan is no longer added here (it would bypass that log).
  *
- * FROZEN ON PURPOSE. It is the oracle the randomised differential compares
+ * NOT OURS, ON PURPOSE. It is the oracle the randomised differential compares
  * against, so it must keep answering the way the old node did even after
  * `src/state-manager.ts` moves on; taking it from the shipped class instead would
  * compare the new layout against itself and pass vacuously.
  */
 export class FlatReferenceStateManager extends SimpleStateManager {
-	override async clearStorage(address?: Address): Promise<void> {
-		if (address === undefined) return;
-		const top = this.topStorageStack();
-		const prefix = `${address.toString()}_`;
-		for (const key of top.keys()) {
-			if (key.startsWith(prefix)) top.delete(key);
-		}
-	}
-
 	/** `{'0xaddr_0xslot': '0xvalue'}` — the shape both layouts are diffed in. */
 	dumpFlat(): Record<string, string> {
 		const out: Record<string, string> = {};
@@ -118,20 +110,18 @@ export class FlatReferenceStateManager extends SimpleStateManager {
  * they can fail against.
  */
 export class NaiveSharedInnerMapStateManager extends SimpleStateManager {
-	// No field initialiser: the base constructor calls checkpointSync() before a
-	// subclass field would run. Same trap as src/state-manager.ts documents.
-	declare naiveFrames: Map<string, Map<string, Uint8Array>>[];
+	naiveFrames: Map<string, Map<string, Uint8Array>>[] = [new Map()];
 
-	protected override checkpointSync(): void {
+	protected override topAccountStack() {
+		return this.accountStack[this.accountStack.length - 1];
+	}
+	protected override topCodeStack() {
+		return this.codeStack[this.codeStack.length - 1];
+	}
+	override async checkpoint(): Promise<void> {
 		this.accountStack.push(new Map(this.topAccountStack()));
 		this.codeStack.push(new Map(this.topCodeStack()));
-		const frames = this.naiveFrames as
-			| Map<string, Map<string, Uint8Array>>[]
-			| undefined;
-		if (frames === undefined) {
-			this.naiveFrames = [new Map()];
-			return;
-		}
+		const frames = this.naiveFrames;
 		frames.push(new Map(frames[frames.length - 1])); // shares every inner map
 	}
 	override async commit(): Promise<void> {
