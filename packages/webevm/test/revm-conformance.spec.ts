@@ -33,6 +33,7 @@ import {test, expect} from '@playwright/test';
 import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -48,7 +49,7 @@ test('differential conformance with the revm engine installed (without and with 
 		// 'revm-wasm/revm.wasm'` built into the bundle as bytes (the harness's
 		// built-in `.wasm` loader is `copy`, which the browser then refuses to
 		// execute as a module).
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'conformance'}});
 
@@ -75,7 +76,7 @@ test('differential conformance with the revm engine installed (without and with 
 		);
 
 		// The battery really ran ON REVM (not silently on the default engine).
-		expect(served.engineId).toBe('revm-wasm');
+		expect(served.engineId).toBe(WASM_ENGINE.id);
 		expect(served.computeStateRoot).toBe(mode === 'trie');
 
 		// ...AND ITS TRANSACTIONS REALLY EXECUTED THERE, COUNTED AT THE SEAM rather
@@ -91,9 +92,11 @@ test('differential conformance with the revm engine installed (without and with 
 		// executed them, the default engine executed NONE, and there were a great many
 		// of them rather than one.
 		expect(served.transactionsByEngine).not.toBeNull();
-		expect(Object.keys(served.transactionsByEngine)).toEqual(['revm-wasm']);
+		expect(Object.keys(served.transactionsByEngine)).toEqual([WASM_ENGINE.id]);
 		expect(served.transactionsByEngine['@ethereumjs/evm']).toBeUndefined();
-		expect(served.transactionsByEngine['revm-wasm']).toBeGreaterThanOrEqual(20);
+		expect(served.transactionsByEngine[WASM_ENGINE.id]).toBeGreaterThanOrEqual(
+			20,
+		);
 
 		// Field-by-field equality against the trie-backed reference → zero diffs.
 		expect(served.totalMismatches).toBe(0);

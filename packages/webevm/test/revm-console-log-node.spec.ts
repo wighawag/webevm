@@ -16,6 +16,7 @@ import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
 import {assertConsoleLogNode} from './console-log-node-expected.js';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -27,7 +28,7 @@ test('console.log on revm: the same entries as the default engine, and observed 
 		cut,
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'console-log-node'}});
 	console.log('\n[revm-console-log-node] errors:', r.errors);
@@ -35,7 +36,7 @@ test('console.log on revm: the same entries as the default engine, and observed 
 	console.log('[revm-console-log-node]', JSON.stringify(c, null, 2));
 	expect(r.errors).toEqual([]);
 	// The battery really ran on revm, not silently on the default engine.
-	expect(c.automine.engineId).toBe('revm-wasm');
+	expect(c.automine.engineId).toBe(WASM_ENGINE.id);
 	assertConsoleLogNode(c);
 
 	await h.dispose();

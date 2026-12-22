@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
 import {assertStateCheatAliases} from './state-cheat-aliases-expected.js';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -18,7 +19,7 @@ test('hardhat_* and anvil_* state cheats (revm)', async ({page}) => {
 		cut,
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'state-cheat-aliases'}});
 
@@ -27,7 +28,7 @@ test('hardhat_* and anvil_* state cheats (revm)', async ({page}) => {
 	console.log('[revm-state-cheat-aliases]', JSON.stringify(c, null, 2));
 	expect(r.errors).toEqual([]);
 	// The battery really ran on revm, not silently on the default engine.
-	expect(c.sameEffect.evm.engineId).toBe('revm-wasm');
+	expect(c.sameEffect.evm.engineId).toBe(WASM_ENGINE.id);
 	assertStateCheatAliases(c, 'revm');
 
 	await h.dispose();

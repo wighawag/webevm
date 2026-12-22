@@ -192,7 +192,7 @@ A `SlimNode`, the same interface webevm's own nodes have, so it drops in whereve
 - The cheats and snapshots are the core's, and reach it unchanged: `hardhat_setBalance` / `hardhat_setNonce` / `hardhat_setCode` / `hardhat_setStorageAt` and their `anvil_` names, `evm_mine`, `anvil_mine` / `hardhat_mine`, the time cheats, and `evm_snapshot` / `evm_revert` (and `anvil_snapshot` / `anvil_revert`). The layer holds no chain state of its own (a send reads the pending nonce from the node), so a revert also rolls back what the dev node reads: a dev account that sent inside the snapshot's window sends again at the earlier nonce. See webevm's README for each method's wire shape.
 - Every other member (`mine`, `dumpState`, `loadState`, `onNewHead`, `onConsoleLog`, `getStateRoot`, `computeStateRoot`, `senderMode`, `engine`) is the node's own.
 
-It works with either engine, the default `@ethereumjs/evm` and `webevm/revm`, in any browser webevm runs in (the suite runs on Chromium and WebKit).
+It works with every engine, the default `@ethereumjs/evm`, `webevm/revm` and `webevm/evm2`, in any browser webevm runs in (the suite runs on Chromium and WebKit).
 
 ## Solidity console.log
 

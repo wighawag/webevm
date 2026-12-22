@@ -43,18 +43,20 @@
  */
 import {test, expect} from '@playwright/test';
 import {fileURLToPath} from 'node:url';
-import {dirname, resolve} from 'node:path';
-import {createRequire} from 'node:module';
+import {basename, dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
+import {
+	WASM_ENGINE,
+	wasmEngineBuild,
+	wasmPath,
+} from './wasm-engine-under-test.js';
 
-const require = createRequire(import.meta.url);
 const here = dirname(fileURLToPath(import.meta.url));
 // Its OWN cut: this bundle carries the revm `.wasm`, and the shared cut must
 // keep costing the other specs nothing (see helpers/cut-revm.ts).
 const cut = resolve(here, './helpers/cut-revm.ts');
 // Served next to the bundle so the RUNTIME-FETCHED delivery shape has a URL to
 // fetch. The bundler-resolved shape needs no help: the cut imports it.
-const revmWasm = require.resolve('revm-wasm/revm.wasm');
 
 /** Reference execution gas — identical on `@ethereumjs/evm` and revm-wasm. */
 const REF = {
@@ -77,16 +79,16 @@ test('revm engine: same results + same gas as @ethereumjs/evm, on the node own s
 		// loader is `copy`, which leaves a real module import the browser then refuses
 		// to execute (`MIME type application/wasm`), so the suite picks the asset
 		// loader a consumer's bundler would give it.
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 		// ...and the RUNTIME-FETCHED shape needs the same file served next to the
 		// bundle, exactly as a consumer would host it.
-		assets: [revmWasm],
+		assets: [wasmPath],
 	});
 	const r = await h.run({
 		phase: 'once',
 		params: {
 			mode: 'revm-engine',
-			runtimeWasmUrl: new URL('revm.wasm', h.serverUrl).href,
+			runtimeWasmUrl: new URL(basename(wasmPath), h.serverUrl).href,
 		},
 	});
 
@@ -222,7 +224,7 @@ test('revm engine: same results + same gas as @ethereumjs/evm, on the node own s
 	// block revm executed carries a real root, the node reports the same one, and
 	// it moved from genesis.
 	const t = c.trieServed;
-	expect(t.engineId).toBe('revm-wasm');
+	expect(t.engineId).toBe(WASM_ENGINE.id);
 	expect(t.computeStateRoot).toBe(true);
 	expect(t.status).toBe('0x1');
 	expect(t.headerRoot).toMatch(/^0x[0-9a-f]{64}$/);
@@ -434,10 +436,10 @@ test('revm engine: same results + same gas as @ethereumjs/evm, on the node own s
 	// means moving it INTO the admitted table, which puts it into the per-fork loop
 	// above and turns the disagreement just measured into a failing build.
 	expect(c.belowAdmittedRefusals.petersburg).toContain(
-		"no revm spec is known for hardfork 'petersburg'",
+		`no ${WASM_ENGINE.name} spec is known for hardfork 'petersburg'`,
 	);
 	expect(c.belowAdmittedRefusals.istanbul).toContain(
-		"no revm spec is known for hardfork 'istanbul'",
+		`no ${WASM_ENGINE.name} spec is known for hardfork 'istanbul'`,
 	);
 
 	// THE DIVERGENCE THIS CHANGE CLOSED, asserted where it lives: a CREATE-shaped

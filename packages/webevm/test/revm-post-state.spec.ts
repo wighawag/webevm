@@ -31,6 +31,7 @@ import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
 import {POST_STATE} from './post-state-expected.js';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -43,7 +44,7 @@ test('revm post-state: creation, nested frames, code, EIP-161 and selfdestruct a
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
 		// The bundler-resolved wasm delivery shape, as in `revm-conformance.spec.ts`.
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'post-state'}});
 
@@ -57,7 +58,7 @@ test('revm post-state: creation, nested frames, code, EIP-161 and selfdestruct a
 	// against itself — which is the failure mode that would make every assertion
 	// below pass while measuring nothing.
 	expect(c.referenceEngineId).toBe('@ethereumjs/evm');
-	expect(c.engineId).toBe('revm-wasm');
+	expect(c.engineId).toBe(WASM_ENGINE.id);
 
 	// 1) THE DIFFERENTIAL: every balance, nonce, code and storage slot the battery
 	// reads is identical on the two engines, for all five shapes. `mismatches`

@@ -101,6 +101,10 @@ refused `stateMode`) lives in the library package, as does the differential
 conformance battery run with the engine installed, receipts and post-state
 included. This package only measures it and gates its gas.
 
+## The `evm2` rows
+
+`evm2` and `webevm-evm2-engine` are the two rows above with evm2 (`evm2-wasm`, `webevm/evm2`) in place of revm, on the same code. They are APPENDED to the backend list and held to the same gas as every other backend. At the suite's default sizes the interpreter rows are close to timer resolution, WebKit's especially, so do not quote a revm / evm2 ratio from them: the figures taken at larger sizes are in [`docs/spikes/evm2-and-kingfisher-as-wasm-engines/measurements.md`](../../docs/spikes/evm2-and-kingfisher-as-wasm-engines/measurements.md).
+
 ## The `computeStateRoot` rows
 
 `webevm-computestateroot` and `webevm-revm-engine-computestateroot` are the `webevm` and `webevm-revm-engine` rows with `createNode({computeStateRoot: true})` added and nothing else, so the delta to each plain sibling is what computing a state root costs on this scenario. Auto-mine puts one transaction in each block, so their `deploy` and `callAvg` are per transaction AND per block (a block that changes one slot); the read rows execute no block and should not move. They are APPENDED to the backend list, so every older row keeps its place and `ethereumjs-tuned` still pins each gas reference; they are held to the same gas as every other backend, because a root is computed after execution and must not change what execution charges.

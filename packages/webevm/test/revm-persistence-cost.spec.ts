@@ -12,6 +12,7 @@ import {test, expect} from '@playwright/test';
 import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
+import {wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -24,7 +25,7 @@ test('what persistence costs per block, log against whole dump (revm)', async ({
 		cut,
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const blocks = Number(process.env.PERSISTENCE_COST_BLOCKS ?? 400);
 	const throttle = Number(process.env.PERSISTENCE_COST_THROTTLE ?? 1);

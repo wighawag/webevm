@@ -51,6 +51,10 @@ const BACKENDS = [
 	// already asserted.
 	'webevm-computestateroot',
 	'webevm-revm-engine-computestateroot',
+	// evm2 in the two places revm is: under the node (`webevm/evm2`) and raw.
+	// APPENDED for the same reason, and held to the same gas.
+	'webevm-evm2-engine',
+	'evm2',
 ] as const;
 
 // What `computeStateRoot: true` adds to a block as a function of the storage
@@ -65,6 +69,7 @@ const rootUpdateRows: Record<string, unknown>[] = [];
 // nothing to build and nothing to vendor: this is where the served copy comes
 // from, and where the bundle-size row weighs it.
 const revmWasmPath = require.resolve('revm-wasm/revm.wasm');
+const evm2WasmPath = require.resolve('evm2-wasm/evm2.wasm');
 
 const TX_COUNT = 20;
 const SUM_TO = 2000;
@@ -548,6 +553,7 @@ test.beforeAll(async () => {
 	// The backend fetches the module at runtime, so the .wasm has to sit next to
 	// the bundle in the served directory.
 	await copyFile(revmWasmPath, join(outdir, 'revm.wasm'));
+	await copyFile(evm2WasmPath, join(outdir, 'evm2.wasm'));
 	const srv = await startServer({root: outdir, coi: false});
 	prebuilt = {outdir, serverUrl: srv.url};
 	closeServer = srv.close;
@@ -659,6 +665,14 @@ test('every backend contributed to the gate', () => {
 	expect(onRevm?.computeGas).toBe(revm?.computeGas);
 	expect(onRevm?.keccakGas).toBe(revm?.keccakGas);
 	expect(onRevm?.keccakResult).toBe(jsNode?.keccakResult);
+
+	// evm2, the same way: raw, and under the node.
+	for (const backend of ['evm2', 'webevm-evm2-engine']) {
+		const row = collected.find((c) => c.backend === backend);
+		expect(row?.computeGas).toBe(gasReference.computeGas);
+		expect(row?.keccakGas).toBe(gasReference.keccakGas);
+		expect(row?.keccakResult).toBe(keccakReference);
+	}
 });
 
 test('bundle size per backend (raw + gzip)', async () => {
@@ -674,9 +688,9 @@ test('bundle size per backend (raw + gzip)', async () => {
 		// is the `.wasm` — already weighed in its own row below, and fetched at
 		// runtime, which esbuild cannot weigh anyway.
 		if (backend.startsWith('webevm-')) continue;
-		// revm's cost is the .wasm itself, reported separately below; esbuild cannot
+		// revm's and evm2's cost is the .wasm itself, reported separately below; esbuild cannot
 		// weigh a module that is fetched at runtime.
-		if (backend === 'revm') continue;
+		if (backend === 'revm' || backend === 'evm2') continue;
 		const entry =
 			backend === 'tevm'
 				? `import {makeTevmBackend} from '${resolve(here, './helpers/backend-tevm.ts')}'; console.log(makeTevmBackend);`
@@ -723,12 +737,18 @@ test('bundle size per backend (raw + gzip)', async () => {
 			gzipKB: +(gz.byteLength / 1024).toFixed(1),
 		};
 	}
-	const wasm = await readFile(revmWasmPath);
-	sizes['revm (wasm module only)'] = {
-		rawKB: +(wasm.byteLength / 1024).toFixed(1),
-		gzipKB: +(gzipSync(wasm).byteLength / 1024).toFixed(1),
-	};
-	expect(sizes['revm (wasm module only)'].rawKB).toBeGreaterThan(0);
+	for (const [engine, path] of [
+		['revm', revmWasmPath],
+		['evm2', evm2WasmPath],
+	]) {
+		const wasm = await readFile(path);
+		const size = {
+			rawKB: +(wasm.byteLength / 1024).toFixed(1),
+			gzipKB: +(gzipSync(wasm).byteLength / 1024).toFixed(1),
+		};
+		expect(size.rawKB).toBeGreaterThan(0);
+		sizes[`${engine} (wasm module only)`] = size;
+	}
 
 	console.log('\n=== bundle sizes ===\n', JSON.stringify(sizes, null, 2));
 
@@ -744,12 +764,14 @@ test('bundle size per backend (raw + gzip)', async () => {
 	expect(sizes['webevm'].gzipKB).toBeLessThanOrEqual(
 		DEFAULT_ENTRY_BASELINE.gzipKB * GZIP_SLACK,
 	);
-	// ...and revm is not in its dependency graph AT ALL. The size bound alone
+	// ...and no wasm engine is in its dependency graph AT ALL. The size bound alone
 	// would not catch a small accidental import; this names the thing.
-	const revmInputs = defaultEntryInputs.filter((p) => p.includes('revm-wasm'));
+	const wasmEngineInputs = defaultEntryInputs.filter((p) =>
+		/revm-wasm|evm2-wasm|evm-wasm-loader/.test(p),
+	);
 	expect(
-		revmInputs,
-		"`revm-wasm` reached the default entry point's module graph; it belongs to the `webevm/revm` subpath only",
+		wasmEngineInputs,
+		"a wasm engine reached the default entry point's module graph; it belongs to the `webevm/revm` and `webevm/evm2` subpaths only",
 	).toEqual([]);
 	// ...and neither is `webevm/console-log`'s code: the core takes the object
 	// `consoleLog()` returns and imports the subpath by TYPE only (ADR 0018).

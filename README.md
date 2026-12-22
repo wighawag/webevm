@@ -26,7 +26,8 @@ faking success.
 - **Swappable ENGINE:** reads (`eth_call`/`eth_estimateGas`) and transactions both
   run on an injected engine — `@ethereumjs/evm` by default, or
   [revm-wasm](#engine-ethereumjsevm-default-vs-revm-wasm-opt-in) via the
-  optional `webevm/revm` subpath (measured **2.7× on Chromium /
+  optional `webevm/revm` subpath (or [evm2](#evm2-the-other-wasm-engine-opt-in) via
+  `webevm/evm2`) (measured **2.7× on Chromium /
   3.3× on WebKit** for a 100-read frame, byte-identical gas). One engine answers
   BOTH halves, so `node.engine` names the EVM that ran your reads and executed
   your transactions.
@@ -695,6 +696,29 @@ execution-gas gate in `packages/benchmarks`, which asserts every backend charges
 the same gas — two EVMs that agree on every return value can still disagree on
 where execution runs OUT of gas.
 
+### evm2: the other wasm engine (opt-in)
+
+[evm2](https://github.com/alloy-rs/evm2) is the revm authors' rewrite of revm. To run a node on it, install its artifact and use `webevm/evm2`:
+
+```bash
+npm install evm2-wasm
+```
+
+```ts
+import {createNode} from 'webevm';
+import {createEvm2Engine} from 'webevm/evm2';
+import {wasmUrl} from 'evm2-wasm/wasm-url'; // or 'evm2-wasm/evm2.wasm' through your bundler
+
+const node = await createNode({engine: await createEvm2Engine({wasm: wasmUrl})});
+node.engine.id; // 'evm2-wasm'
+```
+
+Everything this section says about the revm engine holds for it: the same gas, hardforks, delivery shapes, Worker recipe and console logging, and one engine per node. It runs the revm engine's whole test suite, on Chromium and WebKit.
+
+**Which one?** revm is the default choice: it has been in use for longer, and its artifact is about 10% smaller. evm2 is where the revm team's development is moving. In Chromium it ran arithmetic about 1.4x faster than revm, and made no difference to the 100-read frame above ([measurements](docs/spikes/evm2-and-kingfisher-as-wasm-engines/measurements.md)).
+
+The two artifacts are not interchangeable by accident: `createEvm2Engine` refuses `revm.wasm`, and `createRevmEngine` refuses `evm2.wasm`. Unlike `revm-wasm`, `evm2-wasm` is not a dependency of webevm, which is why you install it yourself ([ADR 0020](docs/adr/0020-evm2-is-a-second-opt-in-wasm-engine.md)).
+
 ## Hardfork: `cancun`, `prague`, `osaka` (default)
 
 ```ts
@@ -830,7 +854,7 @@ What a consumer can rely on:
 - **Not chain state.** `dumpState` carries no log, and `loadState` or a persistence reload replays none.
 - **Off by default and free when off.** The decoder, the selector table and the formatter live in the `webevm/console-log` subpath; the default entry imports none of them. On a node created without `consoleLog`, `onConsoleLog` throws, naming the option.
 
-**Engines.** Console logging needs an engine that records call frames. Both shipped engines do, and deliver the same entries: the default `@ethereumjs/evm` engine, and `webevm/revm` (`createNode({engine: await createRevmEngine({wasm}), consoleLog: consoleLog()})`), which records through revm-wasm's `recordCallsTo` (outcome format 5, revm-wasm 0.6.0 or later, the version webevm depends on). In a Worker, pass both worker-module options together: `exposeNode({createEngine: () => createRevmEngine({wasm}), createConsoleLog: () => consoleLog()})`. If you pass `createRevmEngine` your own, older `wasm` (outcome format below 5), a console-logging node is refused at construction, naming the format the artifact has and the one it needs; a node without console logging still runs on it.
+**Engines.** Console logging needs an engine that records call frames. Every shipped engine does, and delivers the same entries: the default `@ethereumjs/evm` engine, `webevm/evm2`, and `webevm/revm` (`createNode({engine: await createRevmEngine({wasm}), consoleLog: consoleLog()})`), which records through revm-wasm's `recordCallsTo` (outcome format 5, revm-wasm 0.6.0 or later, the version webevm depends on). In a Worker, pass both worker-module options together: `exposeNode({createEngine: () => createRevmEngine({wasm}), createConsoleLog: () => consoleLog()})`. If you pass `createRevmEngine` your own, older `wasm` (outcome format below 5), a console-logging node is refused at construction, naming the format the artifact has and the one it needs; a node without console logging still runs on it.
 
 **Workers.** In a Worker, console logging is enabled in the worker module with `exposeNode({createConsoleLog: () => consoleLog()})`, and the main thread subscribes with `onConsoleLog` on the `createWorkerNode()` node; `createWorkerNode({consoleLog})` is refused. See [A Worker that builds its own engine](#a-worker-that-builds-its-own-engine).
 

@@ -25,10 +25,11 @@ import {
 	makeSlimNodeTrustedBackend,
 	makeSlimNodeFabricatedBackend,
 	makeSlimNodeRevmEngineBackend,
+	makeSlimNodeEvm2EngineBackend,
 	makeSlimNodeComputeStateRootBackend,
 	makeSlimNodeRevmEngineComputeStateRootBackend,
 } from './backend-slim-node.js';
-import {makeRevmBackend} from './backend-revm.js';
+import {makeEvm2Backend, makeRevmBackend} from './backend-revm.js';
 import {runRootUpdate, type RootUpdateEngine} from './root-update.js';
 
 const BACKENDS: Record<string, () => EvmBackend> = {
@@ -59,6 +60,9 @@ const BACKENDS: Record<string, () => EvmBackend> = {
 	'webevm-computestateroot': makeSlimNodeComputeStateRootBackend,
 	'webevm-revm-engine-computestateroot':
 		makeSlimNodeRevmEngineComputeStateRootBackend,
+	// evm2 in the two places revm is: under the node (`webevm/evm2`), and raw.
+	'webevm-evm2-engine': makeSlimNodeEvm2EngineBackend,
+	evm2: makeEvm2Backend,
 };
 
 const cut: CodeUnderTest = {

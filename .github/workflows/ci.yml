@@ -78,11 +78,19 @@ jobs:
       - name: library tests
         run: pnpm --filter webevm exec playwright test --project=${{ matrix.browser }}
 
+      # `webevm/evm2` is the revm engine's code on another artifact, so it is held
+      # to the revm engine's own specs (packages/webevm/test/wasm-engine-under-test.ts).
+      - name: library tests, wasm engine specs on evm2
+        run: pnpm --filter webevm test:evm2 --project=${{ matrix.browser }}
+
       # @webevm/devnode: dev accounts funded at genesis and everything else
       # forwarded, on both engines. Same Playwright as webevm, so the browser
       # installed above serves it.
       - name: devnode tests
         run: pnpm --filter @webevm/devnode exec playwright test --project=${{ matrix.browser }}
+
+      - name: devnode tests, revm specs on evm2
+        run: pnpm --filter @webevm/devnode test:evm2 --project=${{ matrix.browser }}
 
       # The cross-backend GATE. What is asserted here is load-INVARIANT --
       # execution-gas equality and keccak-chain equality across every backend --
@@ -90,8 +98,8 @@ jobs:
       # frame timings are printed for information and are NOT asserted on; treat
       # CI numbers as indicative only and measure perf locally.
       #
-      # EVERY backend runs here, revm-wasm included: its module is an ordinary
-      # npm dependency (`revm-wasm`, prebuilt .wasm in the tarball), so there is
+      # EVERY backend runs here, revm and evm2 included: their modules are ordinary
+      # npm dependencies (`revm-wasm`, `evm2-wasm`, prebuilt .wasm in the tarball), so there is
       # no build step and no artifact to fetch. The suite fails if any backend
       # drops out, because a gate that silently loses a backend is not a gate.
       - name: cross-backend gate

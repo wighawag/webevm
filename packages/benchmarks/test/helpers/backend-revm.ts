@@ -1,6 +1,8 @@
 /**
  * backend-revm.ts — revm (Rust) compiled to WebAssembly, driving EVERYTHING.
  *
+ * The `evm2` row is this same backend on `evm2-wasm`, whose API is the same.
+ *
  * No @ethereumjs/* anywhere in this backend: revm executes the deployment, the
  * state-changing transactions and the reads, and owns the state via its own
  * commit path. That makes every row comparable, and puts the WRITE path under the
@@ -49,11 +51,11 @@ import {
 	MemoryStore,
 	Spec,
 	type Outcome,
-	type Revm,
 } from 'revm-wasm';
+import {createEvm2, type Evm} from 'evm2-wasm';
 import type {EvmBackend} from './scenario.js';
 import {intrinsicGasForCall, DEPLOYER} from './scenario.js';
-import {compiledRevmModule} from './revm-wasm-module.js';
+import {compiledWasmModule, type WasmEngineName} from './revm-wasm-module.js';
 
 const CHAIN_ID = 1n;
 
@@ -82,8 +84,12 @@ function bytesToHex(b: Uint8Array): string {
 
 const DEPLOYER_ADDR = hexToBytes(DEPLOYER);
 
-export function makeRevmBackend(): EvmBackend {
-	let evm: Revm | undefined;
+export const makeRevmBackend = () => makeBackend('revm');
+export const makeEvm2Backend = () => makeBackend('evm2');
+
+function makeBackend(engine: WasmEngineName): EvmBackend {
+	const create = engine === 'evm2' ? createEvm2 : createRevm;
+	let evm: Evm | undefined;
 	let store: MemoryStore | undefined;
 
 	/**
@@ -99,7 +105,9 @@ export function makeRevmBackend(): EvmBackend {
 
 	function checked(out: Outcome, label: string): Outcome {
 		if (!out.success)
-			throw new Error(`revm ${out.status} on ${label}: ${out.error ?? ''}`);
+			throw new Error(
+				`${engine} ${out.status} on ${label}: ${out.error ?? ''}`,
+			);
 		return out;
 	}
 
@@ -127,7 +135,7 @@ export function makeRevmBackend(): EvmBackend {
 	}
 
 	return {
-		name: 'revm-wasm (full: CREATE + committing txs + eth_call)',
+		name: `${engine}-wasm (full: CREATE + committing txs + eth_call)`,
 
 		async setup() {
 			// Fresh state per run; the deployer is the only pre-funded account.
@@ -137,10 +145,10 @@ export function makeRevmBackend(): EvmBackend {
 				nonce: 0n,
 				codeHash: KECCAK_EMPTY,
 			});
-			evm = await createRevm({
+			evm = await create({
 				// Compiled ONCE per page and shared with the node's revm-engine row;
 				// see ./revm-wasm-module.ts. Each run still gets its own instance.
-				wasm: await compiledRevmModule(),
+				wasm: await compiledWasmModule(engine),
 				state: store,
 				spec: Spec.CANCUN,
 				chainId: CHAIN_ID,
@@ -165,7 +173,8 @@ export function makeRevmBackend(): EvmBackend {
 				'deploy',
 			);
 			const created = out.stateChanges?.find((c) => c.created);
-			if (!created) throw new Error('revm deploy reported no created account');
+			if (!created)
+				throw new Error(`${engine} deploy reported no created account`);
 			return bytesToHex(created.address) as `0x${string}`;
 		},
 

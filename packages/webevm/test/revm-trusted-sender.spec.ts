@@ -29,6 +29,7 @@ import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
 import {TRUSTED_SENDER_POST_STATE} from './trusted-sender-post-state.js';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -41,7 +42,7 @@ test("senderMode:'trusted' on the revm engine: the CLAIMED sender is the sender"
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
 		// The bundler-resolved wasm delivery shape, as in `revm-conformance.spec.ts`.
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'trusted-sender'}});
 
@@ -53,8 +54,8 @@ test("senderMode:'trusted' on the revm engine: the CLAIMED sender is the sender"
 
 	// The suite really ran ON REVM, in both sender modes (not silently on the
 	// default engine, which is what `trusted-sender.spec.ts` already covers).
-	expect(c.recoverNodeEngineId).toBe('revm-wasm');
-	expect(c.trustedNodeEngineId).toBe('revm-wasm');
+	expect(c.recoverNodeEngineId).toBe(WASM_ENGINE.id);
+	expect(c.trustedNodeEngineId).toBe(WASM_ENGINE.id);
 	expect(c.recoverNodeSenderMode).toBe('recover');
 	expect(c.trustedNodeSenderMode).toBe('trusted');
 

@@ -18,6 +18,7 @@ import {test, expect} from '@playwright/test';
 import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -30,7 +31,7 @@ test("senderMode:'recover' on the revm engine: the engine's ecrecover authentica
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
 		// The bundler-resolved wasm delivery shape, as in `revm-conformance.spec.ts`.
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'sender-recovery'}});
 
@@ -43,7 +44,7 @@ test("senderMode:'recover' on the revm engine: the engine's ecrecover authentica
 	// The seam really carries an ecrecover, and the two nodes really are the two
 	// implementations — not the same one twice.
 	expect(c.engineExposesEcrecover).toBe(true);
-	expect(c.engineNodeEngineId).toBe('revm-wasm');
+	expect(c.engineNodeEngineId).toBe(WASM_ENGINE.id);
 	expect(c.fallbackEngineId).toBe('@ethereumjs/evm');
 
 	// EVERYTHING the suite checks, in one list.

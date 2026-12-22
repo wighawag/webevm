@@ -24,6 +24,7 @@ import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
 import type {ConcurrencyReport} from './helpers/concurrency.js';
 import {assertConcurrencyReport} from './concurrency-expected.js';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -36,7 +37,7 @@ test('overlapping requests cannot corrupt each other (revm)', async ({
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
 		// The bundler-resolved wasm delivery shape, as in `revm-conformance.spec.ts`.
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'concurrency'}});
 
@@ -49,12 +50,12 @@ test('overlapping requests cannot corrupt each other (revm)', async ({
 	// seam — counted AT it, because a suite whose transactions had quietly gone
 	// back to `@ethereumjs/vm` would pass every assertion below while measuring
 	// nothing.
-	expect(c.engineId).toBe('revm-wasm');
-	expect(Object.keys(c.transactionsByEngine ?? {})).toEqual(['revm-wasm']);
+	expect(c.engineId).toBe(WASM_ENGINE.id);
+	expect(Object.keys(c.transactionsByEngine ?? {})).toEqual([WASM_ENGINE.id]);
 	// Several hundred transactions across the battery's fresh-node-per-offset
 	// scans; the exact number is not pinned (it would only restate the scan
 	// widths), but "revm executed them, and a lot of them" is.
-	expect((c.transactionsByEngine ?? {})['revm-wasm']).toBeGreaterThan(100);
+	expect((c.transactionsByEngine ?? {})[WASM_ENGINE.id]).toBeGreaterThan(100);
 
 	assertConcurrencyReport(c, expect);
 

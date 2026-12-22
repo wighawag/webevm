@@ -411,15 +411,18 @@ function assertOpenWritesNothing(o: Record<string, any>) {
 }
 
 /** The cross-engine half, run on the revm cut only. */
-export function assertPersistenceLogEngines(c: Record<string, any>) {
+export function assertPersistenceLogEngines(
+	c: Record<string, any>,
+	engineId: string,
+) {
 	expect(c.defaultToRevm).toEqual({
 		writer: '@ethereumjs/evm',
-		reader: 'revm-wasm',
+		reader: engineId,
 		diff: undefined,
 		rpcDiff: undefined,
 	});
 	expect(c.revmToDefault).toEqual({
-		writer: 'revm-wasm',
+		writer: engineId,
 		reader: '@ethereumjs/evm',
 		diff: undefined,
 		rpcDiff: undefined,

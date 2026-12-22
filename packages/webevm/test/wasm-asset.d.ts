@@ -15,3 +15,9 @@ declare module 'revm-wasm/revm.wasm' {
 	const bytes: Uint8Array<ArrayBuffer>;
 	export default bytes;
 }
+
+/** The same shape, from `evm2-wasm`. */
+declare module 'evm2-wasm/evm2.wasm' {
+	const bytes: Uint8Array<ArrayBuffer>;
+	export default bytes;
+}

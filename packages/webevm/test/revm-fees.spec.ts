@@ -44,6 +44,7 @@ import {test, expect} from '@playwright/test';
 import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -162,7 +163,7 @@ test('revm fees: sender charged, coinbase credited and base fee burnt exactly as
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
 		// The bundler-resolved wasm delivery shape, as in `revm-post-state.spec.ts`.
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'fees'}});
 
@@ -176,7 +177,7 @@ test('revm fees: sender charged, coinbase credited and base fee burnt exactly as
 	// against itself — the failure mode that would make every assertion below pass
 	// while measuring nothing.
 	expect(c.referenceEngineId).toBe('@ethereumjs/evm');
-	expect(c.engineId).toBe('revm-wasm');
+	expect(c.engineId).toBe(WASM_ENGINE.id);
 	expect(c.baseFee).toBe('7');
 
 	// 1) THE DIFFERENTIAL: the same transaction moved the same wei on both engines,
