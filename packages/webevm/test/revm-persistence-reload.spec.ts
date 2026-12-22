@@ -23,6 +23,7 @@ import {test, expect} from '@playwright/test';
 import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -35,7 +36,7 @@ test('IndexedDB persistence + eth_getLogs survive a real page reload (revm)', as
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
 		// The bundler-resolved wasm delivery shape, as in `revm-conformance.spec.ts`.
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 
 	// 1) write + persist to IndexedDB, with revm executing every transaction
@@ -46,7 +47,7 @@ test('IndexedDB persistence + eth_getLogs survive a real page reload (revm)', as
 	);
 	expect(w.errors).toEqual([]);
 	const write = w.results.write as any;
-	expect(write.engineId).toBe('revm-wasm'); // not a silent default-engine run
+	expect(write.engineId).toBe(WASM_ENGINE.id); // not a silent default-engine run
 	expect(write.number).toBe('3');
 	expect(write.logCount).toBe(3); // 3 Incremented events
 	expect(write.feedBalance).toBe('7777');
@@ -71,7 +72,7 @@ test('IndexedDB persistence + eth_getLogs survive a real page reload (revm)', as
 	expect(r.errors).toEqual([]);
 	const read = r.results.read as any;
 
-	expect(read.engineId).toBe('revm-wasm');
+	expect(read.engineId).toBe(WASM_ENGINE.id);
 	// state survived the reload (came ENTIRELY from IndexedDB — no initialBalances)
 	expect(read.loaded).toBe(true);
 	expect(read.blockNumber).toBe(write.blockNumber);

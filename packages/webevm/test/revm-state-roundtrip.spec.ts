@@ -24,6 +24,7 @@ import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
 import {STATE_ROUND_TRIP} from './state-roundtrip-expected.js';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -36,7 +37,7 @@ test('cheats cross a transaction boundary and a dump reloads and keeps behaving 
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
 		// The bundler-resolved wasm delivery shape, as in `revm-conformance.spec.ts`.
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'state-roundtrip'}});
 
@@ -50,11 +51,11 @@ test('cheats cross a transaction boundary and a dump reloads and keeps behaving 
 	// through the seam — counted at it, because a suite whose transactions had gone
 	// back to `@ethereumjs/vm` would pass every assertion below while measuring
 	// nothing.
-	expect(c.engineId).toBe('revm-wasm');
-	expect(c.reload.reloadedEngineId).toBe('revm-wasm');
-	expect(Object.keys(c.transactionsByEngine)).toEqual(['revm-wasm']);
+	expect(c.engineId).toBe(WASM_ENGINE.id);
+	expect(c.reload.reloadedEngineId).toBe(WASM_ENGINE.id);
+	expect(Object.keys(c.transactionsByEngine)).toEqual([WASM_ENGINE.id]);
 	// deploy + 3 cheat-observing txs on the original node, + the follow-on on each.
-	expect(c.transactionsByEngine['revm-wasm']).toBe(6);
+	expect(c.transactionsByEngine[WASM_ENGINE.id]).toBe(6);
 
 	// Everything the two round trips compared agreed.
 	expect(c.mismatches).toEqual([]);

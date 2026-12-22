@@ -77,7 +77,7 @@
  * gas per non-zero byte — and an under-estimate is the direction that reaches a
  * user, since a client uses `eth_estimateGas` as the transaction's gas limit.
  * The term is NOT fork-gated on purpose: no admitted fork predates Istanbul and
- * none can, because a fork in neither of ./revm.ts's two tables is refused by the
+ * none can, because a fork in neither of ./wasm-engine.ts's two tables is refused by the
  * "no revm spec is known" guard, so a gate would be arithmetic nothing can reach
  * (the argument that once kept the EIP-7623 floor out, before a hardfork option
  * made it reachable). What stands in its place

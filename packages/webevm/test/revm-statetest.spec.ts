@@ -24,6 +24,7 @@ import {fileURLToPath} from 'node:url';
 import {dirname, resolve, join} from 'node:path';
 import {readFile} from 'node:fs/promises';
 import {mountHarness} from 'playwright-browser-harness';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -55,7 +56,7 @@ test('slim-node computeStateRoot with the revm engine passes real ethereum/tests
 		cut,
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'statetest', fixtures}});
 
@@ -78,7 +79,7 @@ test('slim-node computeStateRoot with the revm engine passes real ethereum/tests
 
 	expect(r.errors).toEqual([]);
 	// Every case ran on revm (one engine per node, no fallback).
-	expect(s.engines).toEqual(['revm-wasm']);
+	expect(s.engines).toEqual([WASM_ENGINE.id]);
 	// Every vendored fixture must have produced at least some cases.
 	expect(s.total).toBeGreaterThanOrEqual(FIXTURE_FILES.length);
 	// ...on BOTH forks the fixtures and the node share, each on a node created

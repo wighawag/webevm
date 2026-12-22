@@ -65,7 +65,14 @@ import type {OverlayStorageStateManager} from './state-manager.js';
 // the two cannot drift into two formats that both work. See its header.
 import {packAddressKey, packSlotKey} from './storage-keys.js';
 import {keccak_256} from '@noble/hashes/sha3.js';
-import type {AccountState, Address, Bytes32, StateStore} from 'revm-wasm';
+import type {AccountState, Address, Bytes32, StateStore} from 'evm-wasm-loader';
+
+/** The entry points built on this store, as its errors name them. */
+export type WasmEngineEntry = 'webevm/revm' | 'webevm/evm2';
+const ENTRIES = {
+	'webevm/revm': {name: 'revm', factory: 'createRevmEngine'},
+	'webevm/evm2': {name: 'evm2', factory: 'createEvm2Engine'},
+} as const;
 
 const HEX = /* @__PURE__ */ (() => {
 	const t: string[] = [];
@@ -153,7 +160,11 @@ export interface SimpleStateStoreOptions {
  * node's per-block change set sees every revm write; `test/change-set.spec.ts`
  * proves a manager lacking them is refused by name.
  */
-export function assertStateShape(sm: OverlayStorageStateManager): void {
+export function assertStateShape(
+	sm: OverlayStorageStateManager,
+	entry: WasmEngineEntry,
+): void {
+	const {name: engine} = ENTRIES[entry];
 	for (const name of ['accountStack', 'codeStack'] as const) {
 		const stack = sm[name] as unknown;
 		if (
@@ -162,8 +173,8 @@ export function assertStateShape(sm: OverlayStorageStateManager): void {
 			!(stack[stack.length - 1] instanceof Map)
 		) {
 			throw new Error(
-				`webevm/revm: the state manager does not have the expected ` +
-					`SimpleStateManager.${name} (a non-empty array of Maps). The revm engine ` +
+				`${entry}: the state manager does not have the expected ` +
+					`SimpleStateManager.${name} (a non-empty array of Maps). The ${engine} engine ` +
 					`reads the node's state through those stacks — see ` +
 					`docs/adr/0005-revm-reads-the-nodes-state-through-simplestatemanagers-stacks.md. ` +
 					`Check the @ethereumjs/statemanager version.`,
@@ -177,9 +188,9 @@ export function assertStateShape(sm: OverlayStorageStateManager): void {
 		typeof sm.clearStorageAt !== 'function'
 	) {
 		throw new Error(
-			'webevm/revm: the state manager does not expose storageAt(), ' +
+			`${entry}: the state manager does not expose storageAt(), ` +
 				"liveStorage(), setStorageAt() and clearStorageAt(), so it is not the node's " +
-				'OverlayStorageStateManager. The revm engine reads AND writes storage ' +
+				`OverlayStorageStateManager. The ${engine} engine reads AND writes storage ` +
 				'synchronously through those accessors; a state manager with a different ' +
 				'storage representation would answer every slot as ZERO rather than failing. ' +
 				'See src/state-manager.ts.',
@@ -197,11 +208,11 @@ export function assertStateShape(sm: OverlayStorageStateManager): void {
 	);
 	if (missingWriters.length > 0) {
 		throw new Error(
-			`webevm/revm: the state manager does not expose ${missingWriters
+			`${entry}: the state manager does not expose ${missingWriters
 				.map((name) => `${name}()`)
 				.join(', ')} (it must have setAccountAt(), setCodeAt() and ` +
 				"removeAccountAt()), so it is not the node's OverlayStorageStateManager. " +
-				'The revm engine writes accounts and code synchronously through those ' +
+				`The ${engine} engine writes accounts and code synchronously through those ` +
 				'methods, which is where the node records every write it has to be able to ' +
 				'undo; writing the maps directly would change state behind that record. ' +
 				'See src/state-manager.ts.',
@@ -218,7 +229,7 @@ export function assertStateShape(sm: OverlayStorageStateManager): void {
 		!(top?.cleared instanceof Set)
 	) {
 		throw new Error(
-			'webevm/revm: the state manager does not have the expected ' +
+			`${entry}: the state manager does not have the expected ` +
 				'storageOverlays (a non-empty array whose top overlay has a `written` Map ' +
 				'and a `cleared` Set). See src/state-manager.ts.',
 		);
@@ -239,6 +250,8 @@ interface StorageOverlayShape {
  * store at instantiation time, so the store is the thing that waits.
  */
 export class SimpleStateManagerStore implements StateStore {
+	/** The entry point whose engine owns this store: what its errors start with. */
+	readonly #entry: WasmEngineEntry;
 	#sm: OverlayStorageStateManager | undefined;
 	#blockHash: ((blockNumber: bigint) => Uint8Array | undefined) | undefined;
 	/** codeHash (unprefixed hex) -> code. Derived, never authoritative. */
@@ -264,6 +277,10 @@ export class SimpleStateManagerStore implements StateStore {
 	 */
 	readonly #pendingCode = new Map<string, Uint8Array>();
 
+	constructor(entry: WasmEngineEntry) {
+		this.#entry = entry;
+	}
+
 	/**
 	 * Bind to the node's live state manager. Called once, from `connect`.
 	 *
@@ -282,14 +299,14 @@ export class SimpleStateManagerStore implements StateStore {
 	): void {
 		if (this.#sm !== undefined) {
 			throw new Error(
-				'webevm/revm: this engine is already connected to a node. An ' +
+				`${this.#entry}: this engine is already connected to a node. An ` +
 					'engine instance serves ONE node — reconnecting it would re-point the ' +
 					"FIRST node's reads at the second node's state, silently. Call " +
-					'createRevmEngine() once per createNode(); pass the same compiled ' +
+					`${ENTRIES[this.#entry].factory}() once per createNode(); pass the same compiled ` +
 					'WebAssembly.Module to each if you want to compile the wasm only once.',
 			);
 		}
-		assertStateShape(sm);
+		assertStateShape(sm, this.#entry);
 		this.#sm = sm;
 		this.#blockHash = options.blockHash;
 	}
@@ -333,7 +350,7 @@ export class SimpleStateManagerStore implements StateStore {
 	#connected(): OverlayStorageStateManager {
 		if (this.#sm === undefined)
 			throw new Error(
-				'webevm/revm: the engine touched state before connect() bound ' +
+				`${this.#entry}: the engine touched state before connect() bound ` +
 					'it to a node. Pass the engine to createNode() before using it.',
 			);
 		return this.#sm;

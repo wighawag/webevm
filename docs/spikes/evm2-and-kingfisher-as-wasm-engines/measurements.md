@@ -90,9 +90,11 @@ WebKit's `performance.now()` is clamped to 1 ms, so its cells are quantised. An 
 - **Speed alone does not justify it**: a compute-heavy consumer gains about 1.4x, the frame metric does not move, and WebKit keccak is a little slower.
 - **The reason to switch is where development happens.** evm2 comes from the same people as revm (alloy-rs, Paradigm: "we've rebuilt revm", "all our infrastructure uses EVM2"). If their own clients run on evm2, new forks and EIPs are likely to land there first and get the most production exercise there, while revm risks becoming the maintenance branch. That is a forecast, not something this spike measured. It is worth checking over the next fork (Amsterdam, which `webevm/revm` refuses today): which of the two implements it first, and which one alloy-rs ships fixes to.
 
-**Decision (2026-12-05): not now.** evm2 stays a spike; revm remains the shipped engine. Revisit at Amsterdam, with the question above (which engine implements it first, and where alloy-rs ships fixes) deciding it. The branches below are kept for that.
+**Decision (2026-12-22): shipped as an opt-in second engine**, `webevm/evm2`, with revm unchanged beside it. This supersedes the decision of 2026-12-05, which was to keep evm2 as a spike and revisit at Amsterdam. What changed is that evm2 now runs wasm in its own CI ([alloy-rs/evm2#1211](https://github.com/alloy-rs/evm2/issues/1211), closed 2026-12-10), on pushes to its `main` though not on pull requests, and the maintainer asked for it. See [ADR 0020](../../adr/0020-evm2-is-a-second-opt-in-wasm-engine.md), and revm-wasm's ADR 0008 for the packaging. Whether evm2 should one day REPLACE revm is still open, and Amsterdam is still a good moment to ask.
 
-### What shipping it still needs (product decisions, not feasibility)
+### What shipping it still needed, as of the spike
+
+The first three are settled: a package of its own (`evm2-wasm`) on a shared loader (`evm-wasm-loader`), its own pinned toolchain, and upstream wasm CI. The list is kept as written.
 
 - **Where the artifact lives.** The spike reuses revm-wasm's ABI and loader wholesale, so the natural home is revm-wasm itself (a second artifact, or a replacement), but the package, its types (`revmVersion`, `revmRevision`) and webevm's `REVM_ENGINE_ID = 'revm-wasm'` all say "revm".
 - **Toolchain.** The evm2 build pins stable 1.100.1, separately from the shipped crates' 1.91.1.

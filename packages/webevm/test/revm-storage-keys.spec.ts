@@ -25,6 +25,7 @@ import {test, expect} from '@playwright/test';
 import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -80,7 +81,7 @@ test('revm storage keys: the packed key is the SAME key on the async and the syn
 		cut,
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'storage-keys'}});
 
@@ -93,7 +94,7 @@ test('revm storage keys: the packed key is the SAME key on the async and the syn
 	// The battery really ran two DIFFERENT engines against each other, which is the
 	// premise every assertion below rests on.
 	expect(c.referenceEngineId).toBe('@ethereumjs/evm');
-	expect(c.engineId).toBe('revm-wasm');
+	expect(c.engineId).toBe(WASM_ENGINE.id);
 
 	// 1) THE ABSOLUTE STATEMENT, per route, per engine. This is what a key
 	// disagreement fails: the `.call` column (an `SLOAD` on the engine) goes to

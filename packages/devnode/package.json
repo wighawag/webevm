@@ -78,6 +78,7 @@
 		"build": "tsc -p tsconfig.build.json",
 		"dev": "as-soon -w src pnpm build",
 		"test": "playwright test",
+		"test:evm2": "WASM_ENGINE=evm2 playwright test -g revm",
 		"prepack": "cp ../../LICENSE ./LICENSE"
 	}
 }

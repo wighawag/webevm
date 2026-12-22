@@ -31,6 +31,7 @@ import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
 import {GENESIS_CHEATS} from './genesis-cheats-expected.js';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -41,7 +42,7 @@ test('custom genesis + runtime cheats on the revm engine', async ({page}) => {
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
 		// The bundler-resolved wasm delivery shape, as in `revm-conformance.spec.ts`.
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'genesis-cheats'}});
 
@@ -54,8 +55,8 @@ test('custom genesis + runtime cheats on the revm engine', async ({page}) => {
 	// Both halves really ran ON REVM, in the configuration asked for, and not silently on
 	// the default engine, which `genesis-cheats-perf.spec.ts` already covers.
 	expect(s.computeStateRoot).toBe(false);
-	expect(s.customGenesis.engineId).toBe('revm-wasm');
-	expect(s.cheats.engineId).toBe('revm-wasm');
+	expect(s.customGenesis.engineId).toBe(WASM_ENGINE.id);
+	expect(s.cheats.engineId).toBe(WASM_ENGINE.id);
 
 	// (1) custom genesis: the SAME readings the default engine produces.
 	expect(s.customGenesis.eoaBalance).toBe(GENESIS_CHEATS.eoaBalance);

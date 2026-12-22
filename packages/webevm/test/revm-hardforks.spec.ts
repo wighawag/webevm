@@ -15,6 +15,7 @@ import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
 import {assertHardforks} from './hardforks-expected.js';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -26,7 +27,7 @@ test('hardfork: Cancun, Prague and Osaka on revm, the same numbers as the defaul
 		cut,
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'hardforks'}});
 
@@ -35,7 +36,7 @@ test('hardfork: Cancun, Prague and Osaka on revm, the same numbers as the defaul
 	console.log('[revm-hardforks]', JSON.stringify(c, null, 2));
 	expect(r.errors).toEqual([]);
 	// The battery really ran on revm, not silently on the default engine.
-	expect(c.engineId).toBe('revm-wasm');
+	expect(c.engineId).toBe(WASM_ENGINE.id);
 	assertHardforks(c, 'revm');
 
 	await h.dispose();

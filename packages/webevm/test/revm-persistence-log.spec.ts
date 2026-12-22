@@ -14,6 +14,7 @@ import {
 	assertPersistenceLog,
 	assertPersistenceLogEngines,
 } from './persistence-log-expected.js';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -24,7 +25,7 @@ test('the persistence log (revm), and a log across engines', async ({page}) => {
 		cut,
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({
 		phase: 'once',
@@ -47,9 +48,10 @@ test('the persistence log (revm), and a log across engines', async ({page}) => {
 		JSON.stringify(r.results, null, 2),
 	);
 	expect(r.errors).toEqual([]);
-	assertPersistenceLog(c, 'revm-wasm');
+	assertPersistenceLog(c, WASM_ENGINE.id);
 	assertPersistenceLogEngines(
 		r.results.persistenceLogEngines as Record<string, any>,
+		WASM_ENGINE.id,
 	);
 	await h.dispose();
 });

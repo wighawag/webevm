@@ -14,6 +14,7 @@ import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
 import {assertWorkerDelivered} from './worker-console-log-expected.js';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -27,7 +28,7 @@ test('console logging in a Worker on revm: createEngine and createConsoleLog tog
 		worker: workerEntry,
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const workerUrl = new URL('worker.js', h.serverUrl).href;
 	const r = await h.run({
@@ -40,8 +41,8 @@ test('console logging in a Worker on revm: createEngine and createConsoleLog tog
 	expect(r.errors).toEqual([]);
 
 	// Both nodes really ran on revm, not silently on the default engine.
-	expect(c.delivered.referenceEngineId).toBe('revm-wasm');
-	expect(c.delivered.workerEngineId).toBe('revm-wasm');
+	expect(c.delivered.referenceEngineId).toBe(WASM_ENGINE.id);
+	expect(c.delivered.workerEngineId).toBe(WASM_ENGINE.id);
 	assertWorkerDelivered(c.delivered);
 
 	await h.dispose();

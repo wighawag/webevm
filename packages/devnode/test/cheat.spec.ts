@@ -6,18 +6,16 @@
  * nothing else in the package waits on the core having these methods.
  */
 import {test, expect} from '@playwright/test';
-import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
 import {assertCheats} from './cheat-expected.js';
 import {runCheatChecks} from './helpers/cheat-checks.js';
+import {WASM_ENGINE_ID, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut.ts');
 const cutRevm = resolve(here, './helpers/cut-revm.ts');
-const webevmEntry = createRequire(import.meta.url).resolve('webevm');
-const revmWasm = createRequire(webevmEntry).resolve('revm-wasm/revm.wasm');
 
 test('the core cheats and snapshots through a dev node (Node)', async ({}, testInfo) => {
 	// No page: this runs in the test runner's own Node process, once.
@@ -50,14 +48,11 @@ test('the core cheats and snapshots through a dev node (revm)', async ({
 		cut: cutRevm,
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
-		esbuild: {
-			loader: {'.wasm': 'binary'},
-			alias: {'revm-wasm/revm.wasm': revmWasm},
-		},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'cheats'}});
 	console.log('\n[revm-cheats] errors:', r.errors);
 	expect(r.errors).toEqual([]);
-	assertCheats(r.results.cheats as Record<string, any>, 'revm-wasm');
+	assertCheats(r.results.cheats as Record<string, any>, WASM_ENGINE_ID);
 	await h.dispose();
 });

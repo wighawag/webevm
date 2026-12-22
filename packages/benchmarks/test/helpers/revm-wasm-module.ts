@@ -1,7 +1,9 @@
 /**
  * revm-wasm-module.ts — compile the revm `.wasm` ONCE per page, share it.
  *
- * Two backends need the module: `backend-revm.ts` (raw revm, driving everything)
+ * The same goes for `evm2.wasm`, which the two evm2 rows use the same way.
+ *
+ * Two backends need the revm module: `backend-revm.ts` (raw revm, driving everything)
  * and `backend-slim-node.ts`'s revm-engine row (the node with
  * `webevm/revm` installed). Compilation is the expensive half and the
  * scenario runs a backend several times over, so re-fetching and re-compiling per
@@ -18,13 +20,19 @@
  * static server that does not label the file `application/wasm`. Streaming would
  * save a few milliseconds once per page, and no measured row includes it.
  */
-let modulePromise: Promise<WebAssembly.Module> | undefined;
+export type WasmEngineName = 'revm' | 'evm2';
 
-export function compiledRevmModule(): Promise<WebAssembly.Module> {
+const modules = new Map<WasmEngineName, Promise<WebAssembly.Module>>();
+
+export function compiledWasmModule(
+	engine: WasmEngineName,
+): Promise<WebAssembly.Module> {
+	let modulePromise = modules.get(engine);
 	if (!modulePromise) {
-		modulePromise = fetch(new URL('revm.wasm', location.href))
+		modulePromise = fetch(new URL(`${engine}.wasm`, location.href))
 			.then((res) => res.arrayBuffer())
 			.then((bytes) => WebAssembly.compile(bytes));
+		modules.set(engine, modulePromise);
 	}
 	return modulePromise;
 }

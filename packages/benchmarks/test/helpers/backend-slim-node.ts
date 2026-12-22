@@ -15,6 +15,7 @@
  * against the node's own state. See {@link EngineChoice} below.
  */
 import {createNode, type Engine, type SlimNode} from 'webevm';
+import {createEvm2Engine} from 'webevm/evm2';
 import {createRevmEngine} from 'webevm/revm';
 import {
 	createWalletClient,
@@ -29,7 +30,7 @@ import {privateKeyToAccount} from 'viem/accounts';
 import type {EvmBackend} from './scenario.js';
 import {intrinsicGasForCall} from './scenario.js';
 import {counterAbi} from './counter.js';
-import {compiledRevmModule} from './revm-wasm-module.js';
+import {compiledWasmModule} from './revm-wasm-module.js';
 
 // anvil/hardhat acct 0 private key (== DEPLOYER address in scenario.ts)
 const PK = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
@@ -72,6 +73,7 @@ type SendMode = 'recover' | 'trusted' | 'fabricated';
  *   'default'  the node's own `@ethereumjs/evm`, i.e. `createNode()` untouched.
  *   'revm'     `createRevmEngine()` from the optional `webevm/revm`
  *              subpath — the configuration a consumer opts into.
+ *   'evm2'     `createEvm2Engine()` from `webevm/evm2`, the other wasm engine.
  *
  * BOTH HALVES MOVE, AND SO DOES THE RECOVERY. The engine executes this row's
  * transactions as well as its reads (it did reads only until the revm write half
@@ -89,7 +91,7 @@ type SendMode = 'recover' | 'trusted' | 'fabricated';
  * own dispatch, state adapter and RPC layer, which is what a consumer actually
  * ships and therefore what the README should cite.
  */
-type EngineChoice = 'default' | 'revm';
+type EngineChoice = 'default' | 'revm' | 'evm2';
 
 /**
  * A dummy signature for the 'fabricated' path.
@@ -159,12 +161,15 @@ function makeBackend(
 	 */
 	async function makeEngine(): Promise<Engine | undefined> {
 		if (engineChoice === 'default') return undefined;
-		return createRevmEngine({wasm: await compiledRevmModule()});
+		const wasm = await compiledWasmModule(engineChoice);
+		return engineChoice === 'evm2'
+			? createEvm2Engine({wasm})
+			: createRevmEngine({wasm});
 	}
 
 	const baseName =
-		engineChoice === 'revm'
-			? 'webevm + revm engine (signed eth_sendRawTransactionSync, auto-mine)'
+		engineChoice !== 'default'
+			? `webevm + ${engineChoice} engine (signed eth_sendRawTransactionSync, auto-mine)`
 			: {
 					recover: 'webevm (signed eth_sendRawTransactionSync, auto-mine)',
 					trusted: "webevm senderMode:'trusted' (signed, no ecrecover)",
@@ -257,6 +262,9 @@ export const makeSlimNodeFabricatedBackend = () => makeBackend('fabricated');
  */
 export const makeSlimNodeRevmEngineBackend = () =>
 	makeBackend('recover', 'revm');
+/** The same row on `webevm/evm2`: the delta to the one above is revm vs evm2. */
+export const makeSlimNodeEvm2EngineBackend = () =>
+	makeBackend('recover', 'evm2');
 /**
  * THE `computeStateRoot: true` ROWS, one per engine. Each differs from its plain
  * sibling (`makeSlimNodeBackend`, `makeSlimNodeRevmEngineBackend`) by exactly

@@ -52,7 +52,7 @@ import {createNode, type SlimNode} from 'webevm';
 import {createRevmEngine} from 'webevm/revm';
 import {pad, serializeTransaction} from 'viem';
 import {DEPLOYER} from './scenario.js';
-import {compiledRevmModule} from './revm-wasm-module.js';
+import {compiledWasmModule} from './revm-wasm-module.js';
 
 const CHAIN_ID = 31337;
 
@@ -131,7 +131,7 @@ async function makeWriterNode(
 		computeStateRoot,
 		engine:
 			engine === 'revm'
-				? await createRevmEngine({wasm: await compiledRevmModule()})
+				? await createRevmEngine({wasm: await compiledWasmModule('revm')})
 				: undefined,
 	});
 	let nonce = 0;

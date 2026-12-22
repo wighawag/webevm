@@ -43,6 +43,7 @@ import {test, expect} from '@playwright/test';
 import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 // The revm cut (this bundle carries the `.wasm`; see helpers/cut-revm.ts)...
@@ -81,7 +82,7 @@ test('revm in a Worker: the README recipe, executed', async ({page}) => {
 		// main-thread revm specs use, applied to a build whose SECOND entry point is
 		// the Worker. The harness's built-in loader is `copy`, which leaves a real
 		// module import the browser refuses to execute (`MIME type application/wasm`).
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const workerUrl = new URL('worker.js', h.serverUrl).href;
 	const r = await h.run({
@@ -96,13 +97,13 @@ test('revm in a Worker: the README recipe, executed', async ({page}) => {
 	expect(r.errors).toEqual([]);
 
 	// ---- the engine that answered lives in the WORKER, and it is revm ----
-	expect(c.engineId).toBe('revm-wasm');
+	expect(c.engineId).toBe(WASM_ENGINE.id);
 	expect(c.computeStateRoot).toBe(false);
 	expect(c.senderMode).toBe('recover');
 	// ...and a `computeStateRoot` node built INSIDE the Worker is revm too, with a real
 	// root crossing the boundary (revm used to refuse it, as trie mode; the trie is now
 	// derived from the flat state, ADR 0014).
-	expect(c.trieServed.engineId).toBe('revm-wasm');
+	expect(c.trieServed.engineId).toBe(WASM_ENGINE.id);
 	expect(c.trieServed.computeStateRoot).toBe(true);
 	expect(c.trieServed.root).toMatch(/^0x[0-9a-f]{64}$/);
 	expect(BigInt(c.trieServed.root)).not.toBe(0n);
@@ -171,7 +172,7 @@ test('revm in a Worker: the recipe mistyped rejects the caller, and does not han
 		worker: misusedEngineWorker,
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const workerUrl = new URL('worker.js', h.serverUrl).href;
 	const r = await h.run({

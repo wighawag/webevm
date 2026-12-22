@@ -66,6 +66,9 @@ importers:
       esbuild:
         specifier: ^0.28.0
         version: 0.28.0
+      evm2-wasm:
+        specifier: ^0.1.0
+        version: 0.1.0
       playwright-browser-harness:
         specifier: ^0.3.0
         version: 0.3.0(@playwright/test@1.60.0)(buffer@6.0.3)(esbuild@0.28.0)
@@ -73,8 +76,8 @@ importers:
         specifier: ^3.8.0
         version: 3.8.3
       revm-wasm:
-        specifier: ^0.6.0
-        version: 0.6.0
+        specifier: ^0.7.0
+        version: 0.7.0
       tevm:
         specifier: 1.0.0-next.149
         version: 1.0.0-next.149(@tevm/ts-plugin@1.0.0-rc.151(typescript@5.9.3)(viem@2.45.0(typescript@5.9.3)(zod@4.4.3))(zod@4.4.3))(@types/node@25.9.1)(terser@5.48.0)(tsx@4.22.4)(typescript@5.9.3)(viem@2.45.0(typescript@5.9.3)(zod@4.4.3))(vite@7.3.5(@types/node@25.9.1)(terser@5.48.0)(tsx@4.22.4))(webpack@5.107.2(esbuild@0.28.0))(zod@4.4.3)
@@ -181,9 +184,12 @@ importers:
       '@noble/hashes':
         specifier: ^2.2.0
         version: 2.2.0
+      evm-wasm-loader:
+        specifier: ^0.1.0
+        version: 0.1.0
       revm-wasm:
-        specifier: ^0.6.0
-        version: 0.6.0
+        specifier: ^0.7.0
+        version: 0.7.0
     devDependencies:
       '@playwright/test':
         specifier: ^1.60.0
@@ -203,6 +209,9 @@ importers:
       esbuild:
         specifier: ^0.28.0
         version: 0.28.0
+      evm2-wasm:
+        specifier: ^0.1.0
+        version: 0.1.0
       playwright-browser-harness:
         specifier: ^0.3.0
         version: 0.3.0(@playwright/test@1.60.0)(buffer@6.0.3)(esbuild@0.28.0)
@@ -688,17 +697,38 @@ packages:
     cpu: [x64]
     os: [darwin]
 
+  '@evmts/zevm-freebsd-arm64@0.0.0':
+    resolution: {integrity: sha512-M42ZIYrc+9Y+9ZN+u54lwEfI7PfuDEiWktA53NuXg3Epvlzt2YqsikTPi8wB3hXxTHNKu8CmHyN5VJiL615LsA==}
+
+  '@evmts/zevm-freebsd-x64@0.0.0':
+    resolution: {integrity: sha512-3oXAng+HExlypz7dsJqHtVHCFFI0EQ5Zr8ZB39CRBfFy4kEF2Rew7f1Di3Hl2GiiLs+lwH8uDnpwz9Fa34m3Mg==}
+
   '@evmts/zevm-linux-arm64-gnu@0.0.0':
     resolution: {integrity: sha512-cXOB4bDR0sesJzoiPaNIXJ7vF9DsaDnBqqW4Hn7sszCY/pV4uL+CAkoZpMS6q/LEw43LJFuA65kLVABtz+e46g==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
+  '@evmts/zevm-linux-arm64-musl@0.0.0':
+    resolution: {integrity: sha512-mrRWogN/Hzt2iw1zqZPxn4Sz8yzYLEb9dt51AFdOOOvsOQmQ69LlNh3MeiLbz82Phhw81ivCAA7A6hezb+LY8g==}
+
   '@evmts/zevm-linux-x64-gnu@0.0.0':
     resolution: {integrity: sha512-a6tpXNchDZzI5mElMZ9XFgt6QRZMlBK2sntxe4cABfNTW7h4/Nwn8rJarfXxi7/jF6QqUuOj5wtWUtwiwThGYQ==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
+
+  '@evmts/zevm-linux-x64-musl@0.0.0':
+    resolution: {integrity: sha512-wFC0nALuZ5UQXYJxFYTfPtWMU38TqNdTodOlJp10hU80bNvVoiGxLTLXGjx141x3gUt8uAY4uR2O6e/0dv65HQ==}
+
+  '@evmts/zevm-win32-arm64-msvc@0.0.0':
+    resolution: {integrity: sha512-VrvYmvs6PvRmkRdYX5DSpj1bsLGnITek8MJAcdSBCzLliMfup577Qh2wxbkwBpLO6L8Ig6M8zVf7yUzuxY4dZw==}
+
+  '@evmts/zevm-win32-ia32-msvc@0.0.0':
+    resolution: {integrity: sha512-kjr51Xlsx9DvCKfGLbj/cfRQoxZpc+TY9jWKS9mN7wDb7/w176851HnkYhPcohH9FPf0FQ4sJlnrBeMSLiPYNg==}
+
+  '@evmts/zevm-win32-x64-msvc@0.0.0':
+    resolution: {integrity: sha512-Nkgu997PXW30b9oKM5ndvKS4wznBq5AXUy06ZB7gGUxKhzX/VGcbm/b4UDMubVOgnbws/2fJ80Opg0e2KcdTKA==}
 
   '@evmts/zevm@0.0.0':
     resolution: {integrity: sha512-YQgEGcHaVSHn1zYk6i3sPbO00UR/2XiBP4IKn2Qj0QWBEkjQZlPCOvxXtxqVF/HolPRKu5OxntcbTwfmivwc5Q==}
@@ -2082,6 +2112,12 @@ packages:
     resolution: {integrity: sha512-mQw+2fkQbALzQ7V0MY0IqdnXNOeTtP4r0lN9z7AAawCXgqea7bDii20AYrIBrFd/Hx0M2Ocz6S111CaFkUcb0Q==}
     engines: {node: '>=0.8.x'}
 
+  evm-wasm-loader@0.1.0:
+    resolution: {integrity: sha512-Am0E4370W8KJ2/wVAAXrsEySBqo9y9IR2C6SBJuIAqlYz4eqK+DxdwgrH5+SAv3oqTduzeDTCeKaK/FCVoOMbg==}
+
+  evm2-wasm@0.1.0:
+    resolution: {integrity: sha512-TygZaswD70W65gbhrsSMx3DG/358TgDB4XFLrhFfQIpJfMkbzzzWv7A3ZCTP82KX/UIlyba+X4hwL/qdbi+/0g==}
+
   execa@9.6.1:
     resolution: {integrity: sha512-9Be3ZoN4LmYR90tUoVu2te2BsbzHfhJyfEiAVfz7N5/zv+jduIfLrV2xdQXOHbaD6KgpGdO9PRPM1Y4Q9QkPkA==}
     engines: {node: ^18.19.0 || >=20.5.0}
@@ -2957,8 +2993,8 @@ packages:
     resolution: {integrity: sha512-g6QUff04oZpHs0eG5p83rFLhHeV00ug/Yf9nZM6fLeUrPguBTkTQOdpAWWspMh55TZfVQDPaN3NQJfbVRAxdIw==}
     engines: {iojs: '>=1.0.0', node: '>=0.10.0'}
 
-  revm-wasm@0.6.0:
-    resolution: {integrity: sha512-phPEStTeTVAx7TalN+YuGr9MnaFIk6HJzYdf2U4JVGpLpqQHKZL0SKqT+0NNUq2v9jcZRRrofcs5IDd1zTS7mg==}
+  revm-wasm@0.7.0:
+    resolution: {integrity: sha512-WJ6vcMpJG8H/Mv2xzPYj8KI43GevmWXnqQ2aoFUJzgeFrZseFeR7byEK3VMd3whiC06kHoPMoKW5GX3V0afCIQ==}
 
   rollup@4.61.0:
     resolution: {integrity: sha512-T9mWdbWfQtp0B5lv/HX+wrhYsmXRlcWnXXmJbXqKJhlRaoS6KMhq0gpyzW4UJfclcxrEdLnTgjT2NjruLONu0g==}
@@ -4092,10 +4128,31 @@ snapshots:
   '@evmts/zevm-darwin-x64@0.0.0':
     optional: true
 
+  '@evmts/zevm-freebsd-arm64@0.0.0':
+    optional: true
+
+  '@evmts/zevm-freebsd-x64@0.0.0':
+    optional: true
+
   '@evmts/zevm-linux-arm64-gnu@0.0.0':
     optional: true
 
+  '@evmts/zevm-linux-arm64-musl@0.0.0':
+    optional: true
+
   '@evmts/zevm-linux-x64-gnu@0.0.0':
+    optional: true
+
+  '@evmts/zevm-linux-x64-musl@0.0.0':
+    optional: true
+
+  '@evmts/zevm-win32-arm64-msvc@0.0.0':
+    optional: true
+
+  '@evmts/zevm-win32-ia32-msvc@0.0.0':
+    optional: true
+
+  '@evmts/zevm-win32-x64-msvc@0.0.0':
     optional: true
 
   '@evmts/zevm@0.0.0':
@@ -4109,8 +4166,15 @@ snapshots:
     optionalDependencies:
       '@evmts/zevm-darwin-arm64': 0.0.0
       '@evmts/zevm-darwin-x64': 0.0.0
+      '@evmts/zevm-freebsd-arm64': 0.0.0
+      '@evmts/zevm-freebsd-x64': 0.0.0
       '@evmts/zevm-linux-arm64-gnu': 0.0.0
+      '@evmts/zevm-linux-arm64-musl': 0.0.0
       '@evmts/zevm-linux-x64-gnu': 0.0.0
+      '@evmts/zevm-linux-x64-musl': 0.0.0
+      '@evmts/zevm-win32-arm64-msvc': 0.0.0
+      '@evmts/zevm-win32-ia32-msvc': 0.0.0
+      '@evmts/zevm-win32-x64-msvc': 0.0.0
     transitivePeerDependencies:
       - supports-color
 
@@ -6813,6 +6877,12 @@ snapshots:
 
   events@3.3.0: {}
 
+  evm-wasm-loader@0.1.0: {}
+
+  evm2-wasm@0.1.0:
+    dependencies:
+      evm-wasm-loader: 0.1.0
+
   execa@9.6.1:
     dependencies:
       '@sindresorhus/merge-streams': 4.0.0
@@ -7665,7 +7735,9 @@ snapshots:
 
   reusify@1.1.0: {}
 
-  revm-wasm@0.6.0: {}
+  revm-wasm@0.7.0:
+    dependencies:
+      evm-wasm-loader: 0.1.0
 
   rollup@4.61.0:
     dependencies:

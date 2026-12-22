@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
 import {assertSnapshots} from './snapshots-expected.js';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -18,7 +19,7 @@ test('evm_snapshot / evm_revert (revm)', async ({page}) => {
 		cut,
 		coi: false,
 		nodePolyfills: ['buffer', 'process', 'global'],
-		esbuild: {loader: {'.wasm': 'binary'}},
+		esbuild: wasmEngineBuild,
 	});
 	const r = await h.run({phase: 'once', params: {mode: 'snapshots'}});
 
@@ -30,7 +31,7 @@ test('evm_snapshot / evm_revert (revm)', async ({page}) => {
 	);
 	expect(r.errors).toEqual([]);
 	// The battery really ran on revm, not silently on the default engine.
-	expect(c.restore.engineId).toBe('revm-wasm');
+	expect(c.restore.engineId).toBe(WASM_ENGINE.id);
 	assertSnapshots(c, 'revm');
 
 	await h.dispose();

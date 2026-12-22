@@ -2059,7 +2059,7 @@ export async function createNodeWithInternals(
 	 * `Transaction(NonceTooLow { tx: 0, state: 1 })`. Same node, same transaction,
 	 * two unrelated sentences — and the revm one is a wasm-shaped string arriving
 	 * where a client expects prose, the transaction-path twin of the mistake
-	 * recorded in the `rejectionMessage` JSDoc of ./revm.ts. The node owns the
+	 * recorded in the `rejectionMessage` JSDoc of ./wasm-engine.ts. The node owns the
 	 * STATE on every engine (ADR 0010) and it owns the transaction's parsing, so
 	 * "may this sender send this transaction now" is the node's question, and
 	 * answering it here is what makes the refusal IDENTICAL across engines rather
@@ -3386,7 +3386,7 @@ export async function createNodeWithInternals(
 			// `totalGasSpent` less the intrinsic the engine added back, the default
 			// engine's `executionGasUsed`), and neither's WORDS for it are the other's
 			// — matching on `out of gas` would be one engine's string asserted on both,
-			// the mistake `rejectionMessage` in ./revm.ts exists to avoid. A REVERT
+			// the mistake `rejectionMessage` in ./wasm-engine.ts exists to avoid. A REVERT
 			// keeps its bytes and its gas, and a refusal BEFORE execution (an
 			// unaffordable value) spends none, so both fall through to the clause below.
 			// `budget > 0` because a zero budget makes "spent everything" vacuously

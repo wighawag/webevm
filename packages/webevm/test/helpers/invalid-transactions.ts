@@ -48,7 +48,7 @@
  * client. So each case checks: the JSON-RPC code, that the error carries NO
  * `data` (nothing executed, so there is no callee answer, and `data` on an RPC
  * error means exactly that to a client — the mistake recorded in the
- * `rejectionMessage` JSDoc of `src/revm.ts`), that the cause and its NUMBERS are
+ * `rejectionMessage` JSDoc of `src/wasm-engine.ts`), that the cause and its NUMBERS are
  * named, that no engine-shaped text appears in it at all, and — the assertion
  * that ties those together — that the two engines produce the SAME message,
  * character for character.

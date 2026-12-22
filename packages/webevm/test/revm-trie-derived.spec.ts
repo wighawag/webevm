@@ -14,6 +14,7 @@ import {dirname, resolve} from 'node:path';
 import {mountHarness} from 'playwright-browser-harness';
 import {assertTrieDerived} from './trie-derived-expected.js';
 import {assertStorageCollisions} from './storage-collision-expected.js';
+import {WASM_ENGINE, wasmEngineBuild} from './wasm-engine-under-test.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cut = resolve(here, './helpers/cut-revm.ts');
@@ -22,7 +23,7 @@ const harness = {
 	cut,
 	coi: false,
 	nodePolyfills: ['buffer', 'process', 'global'],
-	esbuild: {loader: {'.wasm': 'binary'}},
+	esbuild: wasmEngineBuild,
 } as const;
 
 test('trie mode on revm: a dump carries storage and a reload reproduces every root; none mode builds no trie; history composes', async ({
@@ -34,8 +35,8 @@ test('trie mode on revm: a dump carries storage and a reload reproduces every ro
 	const c = r.results.revmTrieDerived as Record<string, any>;
 	expect(r.errors).toEqual([]);
 	// It really ran on revm, in trie mode.
-	expect(c.dumpReload.engineId).toBe('revm-wasm');
-	expect(c.history.differential.engineId).toBe('revm-wasm');
+	expect(c.dumpReload.engineId).toBe(WASM_ENGINE.id);
+	expect(c.history.differential.engineId).toBe(WASM_ENGINE.id);
 	assertTrieDerived(c, 'revm');
 	await h.dispose();
 });

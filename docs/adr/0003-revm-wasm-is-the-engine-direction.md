@@ -2,6 +2,8 @@
 
 `@ethereumjs/evm` runs at ~20 MGas/s, which is the ceiling for the consuming use case (an in-browser on-chain game whose hot path is compute-heavy `eth_call`). revm compiled to `wasm32-unknown-unknown` measures 11x faster on compute and 19x on keccak in Chromium, 18x and 21x in WebKit, at 428 KB gzipped — and, critically, charges gas IDENTICAL to `@ethereumjs/evm` on every probe, which is the property that makes an interpreter swap safe at all.
 
+> evm2, from the revm authors, was added beside revm on 2026-12-22 as a second opt-in engine: ADR 0020.
+
 ## Considered Options
 
 - **tevm.** Rejected on evidence: its current release (`1.0.0-rc.151`) is marketed as ZEVM/Zig-backed, but `@evmts/zevm/evm` is literally `export * from "@ethereumjs/evm"` at the SAME version we already use. It is 3.5x our bundle and 20-70x our latency, and `@tevm/node` has a top-level `import ... from 'fs'` so it does not bundle for the browser at all.

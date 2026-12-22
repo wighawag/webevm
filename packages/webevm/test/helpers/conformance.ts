@@ -149,7 +149,7 @@ const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
  * against an EVM. The all-zero bloom is the one value that needs no arithmetic
  * to know, which is why it is the only literal here — and it is worth stating,
  * because it is exactly the value revm's wire format OMITS when the log count
- * is zero (`src/revm.ts`), i.e. the one a decoder can silently turn into an
+ * is zero (`src/wasm-engine.ts`), i.e. the one a decoder can silently turn into an
  * empty byte string.
  */
 const ZERO_LOGS_BLOOM = '0x' + '00'.repeat(256);
@@ -1669,7 +1669,7 @@ async function runBattery(
 	//     asserted one layer down, at the seam, in ./revm-engine.ts. What DOES
 	//     survive is the error's `data`, and it is now the same on both engines
 	//     (`0x`): revm used to echo its validation message there, where a client
-	//     decodes a revert reason, and `src/revm.ts` drops those bytes instead of
+	//     decodes a revert reason, and `src/wasm-engine.ts` drops those bytes instead of
 	//     forwarding them — which is why ./affordability.ts no longer needs a
 	//     tolerance for engine text and treats ANY return data as the callee's.
 	//     The two engines are held to the same bytes, for this call and for a real
@@ -1789,7 +1789,7 @@ async function runBattery(
 		// TOLERANCE for return data naming a shortfall of funds, because revm
 		// forwarded its own validation text as return data, and under it THIS callee
 		// classified as a refused transfer — a contract talking its way into an
-		// affordability verdict. `src/revm.ts` removed the cause (validation errors
+		// affordability verdict. `src/wasm-engine.ts` removed the cause (validation errors
 		// keep their words in the seam result's `error`), the tolerance went with it,
 		// and this control is what makes the tolerance's return visible: re-add any
 		// vocabulary to `isCalleeAnswer` and this classifies as REJECTED and the step
