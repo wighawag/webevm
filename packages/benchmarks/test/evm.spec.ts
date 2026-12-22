@@ -767,7 +767,11 @@ test('bundle size per backend (raw + gzip)', async () => {
 	// ...and no wasm engine is in its dependency graph AT ALL. The size bound alone
 	// would not catch a small accidental import; this names the thing.
 	const wasmEngineInputs = defaultEntryInputs.filter((p) =>
-		/revm-wasm|evm2-wasm|evm-wasm-loader/.test(p),
+		// The packages, and webevm's own modules over them: those import the loader
+		// by TYPE only, so its name alone would not give them away.
+		/revm-wasm|evm2-wasm|evm-wasm-loader|\/(revm|evm2|wasm-engine|revm-state-store)\.(js|ts)$/.test(
+			p,
+		),
 	);
 	expect(
 		wasmEngineInputs,

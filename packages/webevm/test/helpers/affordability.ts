@@ -129,9 +129,9 @@ function describeReadFailure(err: unknown): string {
  * This predicate used to carry a TOLERANCE — return data whose text named a
  * shortfall of funds was read as the ENGINE talking rather than the callee —
  * because `revm-wasm` reuses the outcome's return-data slot for a VALIDATION
- * error's text and `src/revm.ts` forwarded it, so an unaffordable `eth_call`
+ * error's text and `src/wasm-engine.ts` forwarded it, so an unaffordable `eth_call`
  * came back as the hex of `Transaction(LackOfFundForMaxFee { fee, balance })`
- * where `@ethereumjs/evm` came back `0x`. `src/revm.ts` now DROPS those bytes
+ * where `@ethereumjs/evm` came back `0x`. `src/wasm-engine.ts` now DROPS those bytes
  * (the explanation lives in the seam result's `error`), so the tolerance has
  * nothing left to tolerate and is gone: with it goes the hole where a contract
  * reverting with its own `insufficient funds` reason could have passed as a

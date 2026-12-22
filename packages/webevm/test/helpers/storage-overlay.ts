@@ -661,7 +661,7 @@ export async function runStorageOverlayChecks(): Promise<
 		// used to wave through while every read answered zero.
 		let shapeAccepted = 'DID_NOT_THROW';
 		try {
-			assertStateShape(sm);
+			assertStateShape(sm, 'webevm/revm');
 			shapeAccepted = 'accepted';
 		} catch (e) {
 			shapeAccepted = `threw:${String((e as Error).message)}`;
@@ -671,6 +671,7 @@ export async function runStorageOverlayChecks(): Promise<
 		try {
 			assertStateShape(
 				new FlatReferenceStateManager() as unknown as OverlayStorageStateManager,
+				'webevm/revm',
 			);
 		} catch (e) {
 			shapeRefused = String((e as Error).message);
@@ -678,7 +679,7 @@ export async function runStorageOverlayChecks(): Promise<
 		out.shapeGuardRefusesFlatManager = shapeRefused;
 
 		// (b) the revm read store, on the exact value it used to report as zero.
-		const store = new SimpleStateManagerStore();
+		const store = new SimpleStateManagerStore('webevm/revm');
 		store.bind(sm);
 		const viaStore = store.getStorage(
 			hexToBytes(WRITER as `0x${string}`),
@@ -829,7 +830,7 @@ export async function runStorageOverlayChecks(): Promise<
 		// (b) ASYNC WRITE -> SYNCHRONOUS READ: the slot the default engine just wrote
 		// is the slot revm's store finds. This is the direction that turns a genesis
 		// account, a `loadState` and every `evm_setStorageAt` into zeroes.
-		const store = new SimpleStateManagerStore();
+		const store = new SimpleStateManagerStore('webevm/revm');
 		store.bind(sm);
 		const viaStore = store.getStorage(A.bytes, S);
 		out.syncReadOfAsyncWrite =

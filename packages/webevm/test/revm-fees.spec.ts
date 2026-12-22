@@ -5,7 +5,7 @@
  * `effectiveGasPrice` has exactly ONE implementation per engine and none in the
  * node: the default engine computes it where `@ethereumjs/vm` charges the
  * transaction (`src/engine.ts`), the revm engine reports revm's own
- * `Transaction::effective_gas_price` off its outcome (`src/revm.ts`), and the node
+ * `Transaction::effective_gas_price` off its outcome (`src/wasm-engine.ts`), and the node
  * copies whichever number the engine that ran the transaction handed back
  * (`test/engine-seam.spec.ts` proves that with a stub engine reporting a price no
  * EVM would produce). What NO receipt field can prove is that the matching amount

@@ -34,9 +34,33 @@ test('webevm/evm2 names itself, and neither engine accepts the other artifact', 
 	expect(c.revmGivenEvm2).toMatch(
 		/^revm-wasm: this artifact is evm2 [\d.]+, not revm/,
 	);
-	// One engine, one node: refused in this entry point's own words.
-	expect(c.secondNode).toContain(
-		'webevm/evm2: this engine is already connected',
-	);
-	expect(c.secondNode).toContain('createEvm2Engine() once per createNode()');
+
+	// One implementation serves both entries, so every refusal it makes has to
+	// name the entry and the engine the consumer actually chose.
+	const refusals = (r.results as any).refusals as Record<
+		string,
+		Record<string, string>
+	>;
+	for (const [name, factory] of [
+		['revm', 'createRevmEngine'],
+		['evm2', 'createEvm2Engine'],
+	]) {
+		const e = refusals[name];
+		const entry = `webevm/${name}`;
+		expect(e.nodeEngineId).toBe(`${name}-wasm`);
+		expect(e.refusedFork).toContain(
+			`${entry}: the ${name} engine does not admit hardfork 'amsterdam'`,
+		);
+		expect(e.unknownFork).toContain(`${entry}: no ${name} spec is known`);
+		expect(e.badState).toContain(`${entry}: the state manager does not have`);
+		expect(e.badState).toContain(`The ${name} engine reads`);
+		expect(e.unbound).toContain(`${entry}: the engine was asked for a read`);
+		expect(e.secondNode).toContain(
+			`${entry}: this engine is already connected`,
+		);
+		expect(e.secondNode).toContain(`${factory}() once per createNode()`);
+		expect(e.read).toContain(`${entry}: the call is invalid`);
+		expect(e.transact).toContain(`${entry}: the transaction is invalid`);
+		expect(e.transact).toContain('NonceTooHigh');
+	}
 });

@@ -20,7 +20,7 @@
  * tx has nonce of: 0 (vm hf=cancun -> block number=2 hash=0x93… )` on one and
  * `Transaction(NonceTooLow { tx: 0, state: 1 })` on the other — a wasm-shaped
  * string in a field a client reads as prose, which is the same class of mistake
- * as the one recorded in the `rejectionMessage` JSDoc of `src/revm.ts` (revm's
+ * as the one recorded in the `rejectionMessage` JSDoc of `src/wasm-engine.ts` (revm's
  * validation text arriving as `eth_call` return data). The node refuses these
  * itself, BEFORE any engine sees them, so the message is one sentence in the
  * node's own vocabulary — geth's leading clause, so viem's error mapping

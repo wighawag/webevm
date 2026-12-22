@@ -162,7 +162,7 @@ export interface SimpleStateStoreOptions {
  */
 export function assertStateShape(
 	sm: OverlayStorageStateManager,
-	entry: WasmEngineEntry = 'webevm/revm',
+	entry: WasmEngineEntry,
 ): void {
 	const {name: engine} = ENTRIES[entry];
 	for (const name of ['accountStack', 'codeStack'] as const) {
@@ -277,7 +277,7 @@ export class SimpleStateManagerStore implements StateStore {
 	 */
 	readonly #pendingCode = new Map<string, Uint8Array>();
 
-	constructor(entry: WasmEngineEntry = 'webevm/revm') {
+	constructor(entry: WasmEngineEntry) {
 		this.#entry = entry;
 	}
 

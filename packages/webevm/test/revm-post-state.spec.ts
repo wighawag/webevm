@@ -73,7 +73,7 @@ test('revm post-state: creation, nested frames, code, EIP-161 and selfdestruct a
 	expect(c.readings).toEqual(POST_STATE);
 
 	// 3) THE CREATED ADDRESS IS DERIVED, AND THE NESTED CASE IS WHERE THAT BITES.
-	// revm's outcome carries no created-address field, so `src/revm.ts` derives it
+	// revm's outcome carries no created-address field, so `src/wasm-engine.ts` derives it
 	// from the account changes — and this transaction flags TWO of them `created`.
 	// The receipt must name the TOP-LEVEL creation, `keccak(rlp(sender, nonce))`,
 	// on both engines; taking "the entry flagged created" would name the child.

@@ -319,7 +319,7 @@ export interface ReadCallResult {
 	 * execution: an unaffordable value, a gas budget below the intrinsic cost)
 	 * reports EMPTY here on every engine and puts its explanation in
 	 * {@link error}. An engine whose own diagnostics arrive in this field must
-	 * drop them rather than pass them on — `src/revm.ts` does, and
+	 * drop them rather than pass them on — `src/wasm-engine.ts` does, and
 	 * `test/helpers/revm-engine.ts` holds both engines to the same bytes.
 	 */
 	readonly returnValue: Uint8Array;
@@ -385,7 +385,7 @@ export interface ReadCallResult {
  *
  * WHAT IS DELIBERATELY ABSENT: any switch that relaxes this transaction's
  * VALIDITY. The read path's simulation switches (base fee, block gas limit,
- * EIP-3607 — see the `call` side of `src/revm.ts`) have no counterpart here, and
+ * EIP-3607 — see the `call` side of `src/wasm-engine.ts`) have no counterpart here, and
  * `@ethereumjs/vm`'s own `skipHardForkValidation` stays INSIDE the default engine
  * where it means something (see `src/engine.ts`). Its `skipBlockGasLimitValidation`
  * is not here either, and it is no longer there: it relaxed a rule only ONE engine

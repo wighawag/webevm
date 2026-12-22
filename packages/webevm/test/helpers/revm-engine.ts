@@ -41,7 +41,7 @@
  *      opcodes for fails the call anyway and would pass as the control working.
  *   5e. WHAT A FAILURE CARRIES AS `data` is the same on both engines: `0x` for a
  *      refused transfer (revm's own validation text reaches the engine as return
- *      data and `src/revm.ts` drops it, rather than handing a client bytes it
+ *      data and `src/wasm-engine.ts` drops it, rather than handing a client bytes it
  *      would decode as a revert reason), and the CALLEE's own bytes when a
  *      contract really reverted — which is what stops that drop swallowing an
  *      answer.
@@ -539,7 +539,7 @@ export async function runRevmEngineChecks(params: {runtimeWasmUrl: string}) {
 	// write it is asked for and forwards nothing.
 	{
 		const writes: string[] = [];
-		const counting = new SimpleStateManagerStore();
+		const counting = new SimpleStateManagerStore('webevm/revm');
 		counting.bind(new OverlayStorageStateManager());
 		for (const m of [
 			'setAccount',
@@ -570,7 +570,7 @@ export async function runRevmEngineChecks(params: {runtimeWasmUrl: string}) {
 	// ...and an UNBOUND store refuses every write out loud rather than half-writing
 	// somewhere, which is what a write reaching an engine no node ever connected
 	// would otherwise do.
-	const unboundStore = new SimpleStateManagerStore();
+	const unboundStore = new SimpleStateManagerStore('webevm/revm');
 	out.unboundWriteMethodsThrow = (
 		[
 			'setAccount',
@@ -803,7 +803,7 @@ export async function runRevmEngineChecks(params: {runtimeWasmUrl: string}) {
 	//                              `Transaction(LackOfFundForMaxFee { .. })` text
 	//                              (measured in docs/spikes/stop-forwarding-revms-
 	//                              validation-error-text-as-eth-call-return-data/);
-	//                              `src/revm.ts` DROPS those bytes rather than
+	//                              `src/wasm-engine.ts` DROPS those bytes rather than
 	//                              forwarding them, and keeps the explanation in
 	//                              the seam result's `error` instead, where nothing
 	//                              can decode it as a contract's revert reason.
@@ -856,7 +856,7 @@ export async function runRevmEngineChecks(params: {runtimeWasmUrl: string}) {
 	// NAME a shortfall of funds ({@link namesLackOfFunds} — a vocabulary, never
 	// one engine's string asserted on the other), must carry no CALLEE answer in
 	// its return data (on EITHER engine: revm's own validation text is dropped by
-	// `src/revm.ts`, so an empty return value is the answer on both), and must
+	// `src/wasm-engine.ts`, so an empty return value is the answer on both), and must
 	// start at exactly `balance + 1`.
 	// That is the difference between "this call did not succeed" and "the sender
 	// could not afford this transfer".

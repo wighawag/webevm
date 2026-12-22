@@ -5,12 +5,13 @@
  * (ADR 0020), so evm2 is held to the revm suite itself, not to a copy of it:
  *
  *   playwright test                              everything, on revm
- *   WASM_ENGINE=evm2 playwright test revm-       the revm-* specs, on evm2
+ *   WASM_ENGINE=evm2 playwright test test/revm-  the revm-* specs, on evm2
  *
  * For evm2, `wasmEngineBuild` redirects four imports while the page is bundled:
  * the engine module, by path and by package name, and the two `revm-wasm`
- * imports. The specs and their helpers do not know. What they do know is
- * `WASM_ENGINE.id`, and a run whose redirection failed reports the wrong one.
+ * imports. The specs and their helpers do not know. A run cannot fall back to
+ * revm unnoticed: each engine refuses the other's artifact, so half a redirection
+ * throws, and none at all fails every spec that asserts `WASM_ENGINE.id`.
  */
 import {createRequire} from 'node:module';
 import {dirname, resolve} from 'node:path';

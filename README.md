@@ -715,7 +715,7 @@ node.engine.id; // 'evm2-wasm'
 
 Everything this section says about the revm engine holds for it: the same gas, hardforks, delivery shapes, Worker recipe and console logging, and one engine per node. It runs the revm engine's whole test suite, on Chromium and WebKit.
 
-**Which one?** revm is the default choice: it has been in use for longer, and its artifact is about 10% smaller. evm2 is where the revm team's development is moving. In Chromium it ran arithmetic about 1.4x faster than revm, and made no difference to the 100-read frame above ([measurements](docs/spikes/evm2-and-kingfisher-as-wasm-engines/measurements.md)).
+**Which one?** revm is the default choice: it has been in use for longer, and its artifact is about 10% smaller gzipped (422 KB against 467 KB). evm2 is where the revm team's development is moving. In Chromium it ran arithmetic about 1.4x faster than revm, and made no difference to the 100-read frame above ([measurements](docs/spikes/evm2-and-kingfisher-as-wasm-engines/measurements.md)).
 
 The two artifacts are not interchangeable by accident: `createEvm2Engine` refuses `revm.wasm`, and `createRevmEngine` refuses `evm2.wasm`. Unlike `revm-wasm`, `evm2-wasm` is not a dependency of webevm, which is why you install it yourself ([ADR 0020](docs/adr/0020-evm2-is-a-second-opt-in-wasm-engine.md)).
 

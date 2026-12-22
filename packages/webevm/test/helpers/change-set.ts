@@ -772,7 +772,7 @@ export async function runChangeSetStateManagerChecks() {
 
 	const sm = new OverlayStorageStateManager();
 	try {
-		assertStateShape(sm);
+		assertStateShape(sm, 'webevm/revm');
 		out.shapeAcceptsNodeManager = 'accepted';
 	} catch (e) {
 		out.shapeAcceptsNodeManager = String((e as Error).message);
@@ -781,7 +781,10 @@ export async function runChangeSetStateManagerChecks() {
 		const lacking = Object.create(sm) as Record<string, unknown>;
 		for (const n of names) lacking[n] = undefined;
 		try {
-			assertStateShape(lacking as unknown as OverlayStorageStateManager);
+			assertStateShape(
+				lacking as unknown as OverlayStorageStateManager,
+				'webevm/revm',
+			);
 			return 'DID_NOT_THROW';
 		} catch (e) {
 			return String((e as Error).message);
@@ -877,7 +880,7 @@ export async function runChangeSetStateManagerChecks() {
 export async function runRevmStoreCodeWriteChecks() {
 	const sm = new OverlayStorageStateManager();
 	sm.enableChangeSets();
-	const store = new SimpleStateManagerStore();
+	const store = new SimpleStateManagerStore('webevm/revm');
 	store.bind(sm);
 
 	const bytes20 = (hex: string) => hexToBytes(hex as `0x${string}`);
