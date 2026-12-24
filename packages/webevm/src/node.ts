@@ -59,7 +59,6 @@ import {
 	type Address,
 	Account,
 	hexToBytes as hexToBytesStrict,
-	bytesToHex,
 	bytesToBigInt,
 	bigIntToHex,
 	setLengthLeft,
@@ -230,8 +229,24 @@ function revertReason(returnValue: Uint8Array): string | undefined {
 	}
 }
 
+const HEX_DIGITS = new TextEncoder().encode('0123456789abcdef');
+const asciiDecoder = new TextDecoder();
+
+/**
+ * Bytes as `0x` hex, in ONE piece. `bytesToHex` appends two characters at a time, and
+ * V8 keeps such a string as the chain of its appends, 32 bytes for each, until
+ * something reads it: 1 KB for a hash and 8 KB for a receipt's bloom, in records the
+ * node keeps for good.
+ */
 function hex(b: Uint8Array): string {
-	return bytesToHex(b) as string;
+	const ascii = new Uint8Array(2 + 2 * b.length);
+	ascii[0] = 0x30; // 0
+	ascii[1] = 0x78; // x
+	for (let i = 0; i < b.length; i++) {
+		ascii[2 + 2 * i] = HEX_DIGITS[b[i] >> 4];
+		ascii[3 + 2 * i] = HEX_DIGITS[b[i] & 15];
+	}
+	return asciiDecoder.decode(ascii);
 }
 function numHex(n: number | bigint): string {
 	return bigIntToHex(BigInt(n));
@@ -414,9 +429,14 @@ function upfrontCost(tx: TypedTransaction): bigint {
 	return (anyTx.value ?? 0n) + tx.gasLimit * perGas;
 }
 
+/**
+ * A block the node keeps. No `Block`: each holds a parameter table of its own, 34 KB
+ * a block, and only the head's is needed more than once (see `blockOf`).
+ */
 interface StoredBlock {
-	block: Block;
 	header: SerializedBlock;
+	/** The exact one: the record's is a `number`, which cannot hold every uint64. */
+	timestamp: bigint;
 	logs: SerializedLog[];
 }
 
@@ -1123,6 +1143,52 @@ export async function createNodeWithInternals(
 		await sm.putAccount(addr, acc);
 	}
 
+	/**
+	 * The `Block` of the head, which every read and every mined block needs. It is
+	 * named by its header record, so a head replaced by any route is never served
+	 * the previous one's.
+	 */
+	let headBlock: {header: SerializedBlock; block: Block} | undefined;
+
+	/** The `Block` an engine runs on for a stored block: the head's as is, any other rebuilt. */
+	function blockOf(stored: StoredBlock): Block {
+		return headBlock?.header === stored.header
+			? headBlock.block
+			: rebuildBlock(stored.header, stored.timestamp);
+	}
+
+	/**
+	 * The `Block` of a header record. An engine runs `eth_call` on it, so it carries
+	 * the coinbase and the mixHash (post-Merge PREVRANDAO, beside a difficulty of 0).
+	 *
+	 * ITS HASH HAS TO BE THE ONE THE RECORD NAMES: after a reload the next block's
+	 * `parentHash` is read from it. So a
+	 * header field added to the mined block in `executeAndMine` has to be recorded by
+	 * `storeBlock` and restored here (`test/rpc-block.spec.ts` checks it after a
+	 * reload, `test/historical-call.spec.ts` for a block below the head).
+	 */
+	function rebuildBlock(
+		sh: SerializedBlock,
+		timestamp = BigInt(sh.timestamp),
+	): Block {
+		return createBlock(
+			{
+				header: {
+					number: BigInt(sh.number),
+					gasLimit: BigInt(sh.gasLimit),
+					gasUsed: BigInt(sh.gasUsed),
+					baseFeePerGas: BigInt(sh.baseFeePerGas),
+					parentHash: hexToBytes(sh.parentHash),
+					timestamp,
+					...(sh.miner ? {coinbase: createAddressFromString(sh.miner)} : {}),
+					difficulty: 0n,
+					...(sh.mixHash ? {mixHash: hexToBytes(sh.mixHash)} : {}),
+				},
+			},
+			{common},
+		);
+	}
+
 	// Minimal mock blockchain: `runTx` (inside the default engine) only needs
 	// getBlock (for BLOCKHASH) + shallowCopy. Without `computeStateRoot` we never
 	// compute a canonical state root.
@@ -1138,7 +1204,8 @@ export async function createNodeWithInternals(
 			if (n instanceof Uint8Array) num = blockByHash.get(hex(n)) ?? 0;
 			else num = Number(n);
 			const sb = blockStore.get(num) ?? blockStore.get(latestNumber);
-			return sb!.block;
+			// BLOCKHASH reads nothing else, and a contract may ask for 256 of them.
+			return {hash: () => hexToBytes(sb!.header.hash as `0x${string}`)};
 		},
 		putBlock: async () => {},
 		shallowCopy() {
@@ -1401,8 +1468,7 @@ export async function createNodeWithInternals(
 	let timestampInterval: bigint | undefined;
 	const clockBase = () =>
 		blockEnv?.timestamp ?? BigInt(Math.floor(Date.now() / 1000));
-	const headTimestamp = () =>
-		blockStore.get(latestNumber)?.block.header.timestamp ?? 0n;
+	const headTimestamp = () => blockStore.get(latestNumber)?.timestamp ?? 0n;
 	function plannedTimestamp(): bigint {
 		if (nextTimestamp !== undefined) return nextTimestamp;
 		if (timestampInterval !== undefined)
@@ -1513,6 +1579,7 @@ export async function createNodeWithInternals(
 	 * block's transactions execute, so the only truthful bloom is this one.
 	 */
 	function bloomOfReceipts(txHashes: string[]): string {
+		if (txHashes.length === 0) return EMPTY_LOGS_BLOOM; // one string for every empty block
 		const acc = new Uint8Array(256);
 		for (const h of txHashes) {
 			const r = receipts.get(h);
@@ -1544,15 +1611,19 @@ export async function createNodeWithInternals(
 			// `Block` the EVM just ran — not off `blockEnv` — so "what the RPC reports"
 			// and "what COINBASE / PREVRANDAO returned" are one value with one source,
 			// and they are stored HERE because `loadState` rebuilds the block from this
-			// record: a reader that went to `sb.block` would answer correctly until a
-			// reload and zero afterwards.
+			// record.
 			miner: block.header.coinbase.toString(),
 			mixHash: hex(block.header.mixHash),
 			logsBloom: bloomOfReceipts(txHashes),
 			transactions: txHashes,
 			logsCount: logs.length,
 		};
-		blockStore.set(number, {block, header, logs});
+		blockStore.set(number, {
+			header,
+			timestamp: block.header.timestamp,
+			logs,
+		});
+		headBlock = {header, block};
 		blockByHash.set(hash, number);
 		latestNumber = number;
 		parentHash = block.hash();
@@ -2527,12 +2598,8 @@ export async function createNodeWithInternals(
 	/**
 	 * The stored block, as `eth_getBlockByNumber` / `eth_getBlockByHash` report it.
 	 *
-	 * IT READS THE SERIALISED HEADER AND NOTHING ELSE, deliberately. `sb.block` is
-	 * right there and carries the same coinbase and mixHash, but it is the object
-	 * `loadState` REBUILDS, so a field taken from it would be reported correctly by
-	 * a live node and as zero by the same node after a reload — which is worse than
-	 * a uniform zero, because nothing tells a consumer which side of the trip they
-	 * are on. Every value below is therefore one a dump carries.
+	 * IT READS THE SERIALISED HEADER AND NOTHING ELSE, so every value below is one a
+	 * dump carries, and a node reports the same block before and after a reload.
 	 *
 	 * `stateRoot` is the one REAL value among the roots (with `computeStateRoot: true`);
 	 * `sha3Uncles`, `transactionsRoot` and `receiptsRoot` stay honest zero
@@ -3519,7 +3586,7 @@ export async function createNodeWithInternals(
 					...(k === undefined ? [] : historicalEntries(k)),
 					...parseStateOverrides(params[2], 'eth_call'),
 				];
-				const block = blockStore.get(k ?? latestNumber)!.block;
+				const block = blockOf(blockStore.get(k ?? latestNumber)!);
 				const r = await pureRead(() =>
 					withStateEntries(entries, () =>
 						withAuthorizations(params[0] ?? {}, 'eth_call', () =>
@@ -3550,7 +3617,7 @@ export async function createNodeWithInternals(
 					...(k === undefined ? [] : historicalEntries(k)),
 					...parseStateOverrides(params[2], 'eth_estimateGas'),
 				];
-				const block = blockStore.get(k ?? latestNumber)!.block;
+				const block = blockOf(blockStore.get(k ?? latestNumber)!);
 				return numHex(
 					await pureRead(() =>
 						withStateEntries(entries, () =>
@@ -3606,7 +3673,7 @@ export async function createNodeWithInternals(
 										accessList: undefined,
 										authorizationList: undefined,
 									},
-									blockStore.get(latestNumber)!.block,
+									blockOf(blockStore.get(latestNumber)!),
 									'eth_fillTransaction',
 								),
 							);
@@ -4270,6 +4337,11 @@ export async function createNodeWithInternals(
 					` and this node runs '${hardfork}'. A chain's block hashes depend on its fork, so it ` +
 					`cannot be loaded into a node on another one. Create the node with hardfork: '${dumpedFork}' to load it.`,
 			);
+		// Built first, so that a head no block can be made of is refused before
+		// anything is written: every read at `latest` needs it.
+		const headRecord = state.blocks.at(-1);
+		const loadedHead =
+			headRecord === undefined ? undefined : rebuildBlock(headRecord);
 		// A pending next timestamp was set against the OLD head; the loaded one may
 		// already be past it (the clock's offset and interval are node settings and
 		// stay).
@@ -4303,41 +4375,6 @@ export async function createNodeWithInternals(
 			transactions.set(h, t);
 
 		for (const sh of state.blocks) {
-			// THE REBUILT BLOCK CARRIES THE COINBASE AND THE MIXHASH, because it is not
-			// only the RPC that reads it: `eth_call` executes against the STORED `Block`
-			// object of the latest block, so a reconstruction that dropped them would
-			// hand a contract a zero COINBASE / PREVRANDAO after a reload while the same
-			// node's mined blocks used the configured ones. `difficulty` is pinned to 0
-			// here for the same reason it is pinned when mining: post-Merge, PREVRANDAO
-			// lives in `mixHash` and the difficulty must be zero beside it.
-			//
-			// AND ITS OWN HASH HAS TO COME OUT RIGHT, which is the second thing this
-			// list is load-bearing for and the easier one to break. `parentHash` for the
-			// next mined block is taken from THIS object's `hash()` (below), and the
-			// default engine answers BLOCKHASH from it through `mockBlockchain`, so the
-			// header built here must be field-for-field the one `storeBlock` recorded or
-			// a reloaded chain names a parent no lookup resolves. That is an INVARIANT
-			// between three places, not a local property: a header field added to the
-			// mined block in `executeAndMine` has to be recorded in `SerializedBlock` and
-			// restored here, or the hash silently diverges on the far side of a reload.
-			// `test/rpc-block.spec.ts` mines a block after a reload and checks its parent
-			// resolves, which is that invariant stated where a consumer would meet it.
-			const block = createBlock(
-				{
-					header: {
-						number: BigInt(sh.number),
-						gasLimit: BigInt(sh.gasLimit),
-						gasUsed: BigInt(sh.gasUsed),
-						baseFeePerGas: BigInt(sh.baseFeePerGas),
-						parentHash: hexToBytes(sh.parentHash),
-						timestamp: BigInt(sh.timestamp),
-						...(sh.miner ? {coinbase: createAddressFromString(sh.miner)} : {}),
-						difficulty: 0n,
-						...(sh.mixHash ? {mixHash: hexToBytes(sh.mixHash)} : {}),
-					},
-				},
-				{common},
-			);
 			// Collect this block's logs from receipts (preserves order).
 			const logs: SerializedLog[] = [];
 			for (const th of sh.transactions) {
@@ -4352,11 +4389,21 @@ export async function createNodeWithInternals(
 				sh.logsBloom === undefined
 					? {...sh, logsBloom: bloomOfReceipts(sh.transactions)}
 					: sh;
-			blockStore.set(sh.number, {block, header, logs});
+			blockStore.set(sh.number, {
+				header,
+				timestamp: BigInt(sh.timestamp),
+				logs,
+			});
 			blockByHash.set(sh.hash, sh.number);
 			allLogs.push(...logs);
 			latestNumber = sh.number;
-			parentHash = block.hash();
+		}
+		if (loadedHead !== undefined) {
+			headBlock = {
+				header: blockStore.get(latestNumber)!.header,
+				block: loadedHead,
+			};
+			parentHash = loadedHead.hash();
 		}
 
 		// A LOADED STATE IS A BASELINE, NOT HISTORY: the record is cleared, like the

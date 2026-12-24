@@ -110,6 +110,18 @@ export function assertBlockClock(c: Record<string, any>, label: string) {
 		`${label}: an interval counts from the pinned parent`,
 	).toBe(5n);
 
+	// ---- a timestamp no number holds is kept exactly ----
+	const e = c.exact;
+	const at = BigInt(e.at);
+	expect(e.sameAgain.code, `${label}: not later than the head`).toBe(-32000);
+	expect(e.readAt, `${label}: at the head and below it`).toEqual(
+		[at, at + 1n, at + 2n].map(String),
+	);
+	expect(e.blockHash, `${label}: BLOCKHASH`).toBe(e.hash);
+
+	// ---- a malformed head loads nothing ----
+	expect(c.malformedHead, label).toEqual({refused: true, unchanged: true});
+
 	// ---- refusals ----
 	const f = c.refusals;
 	for (const k of [
