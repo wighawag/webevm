@@ -1,0 +1,68 @@
+{
+	"name": "@webevm/node",
+	"version": "0.0.0",
+	"description": "A local Ethereum node on a port, for wallets, web apps and deploy tools: webevm behind JSON-RPC over HTTP, as a command.",
+	"keywords": [
+		"ethereum",
+		"dev-node",
+		"local-chain",
+		"json-rpc",
+		"anvil",
+		"hardhat",
+		"webevm",
+		"cli"
+	],
+	"license": "MIT",
+	"author": "wighawag",
+	"homepage": "https://github.com/wighawag/webevm/tree/main/packages/node#readme",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/wighawag/webevm.git",
+		"directory": "packages/node"
+	},
+	"bugs": {
+		"url": "https://github.com/wighawag/webevm/issues"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"type": "module",
+	"engines": {
+		"node": ">=22"
+	},
+	"bin": {
+		"webevm-node": "./dist/cli.js"
+	},
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		},
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"dist",
+		"src"
+	],
+	"dependencies": {
+		"@webevm/devnode": "workspace:^",
+		"evm2-wasm": "^0.1.0",
+		"webevm": "workspace:^"
+	},
+	"devDependencies": {
+		"@playwright/test": "^1.60.0",
+		"@types/node": "^25.2.0",
+		"as-soon": "^0.1.5",
+		"prettier": "^3.8.0",
+		"typescript": "^5.3.3",
+		"viem": "^2.45.0"
+	},
+	"scripts": {
+		"format": "prettier --write .",
+		"format:check": "prettier --check .",
+		"build": "tsc -p tsconfig.build.json",
+		"dev": "as-soon -w src pnpm build",
+		"test": "playwright test",
+		"prepack": "cp ../../LICENSE ./LICENSE"
+	}
+}

@@ -1,0 +1,389 @@
+import {test, expect} from '@playwright/test';
+import {createPublicClient, createWalletClient, http, parseEther} from 'viem';
+import {foundry} from 'viem/chains';
+import {privateKeyToAccount} from 'viem/accounts';
+import {formatEntry} from '../src/entries.js';
+import type {
+	LogEntry,
+	NodeHook,
+	RunningNode,
+	StartNodeOptions,
+} from '../src/index.js';
+import {startNode} from '../src/index.js';
+import {
+	endless,
+	loggingHi,
+	loggingHiThenReverting,
+	reverting,
+	revertingWithNothing,
+} from './contracts.js';
+
+/** The first account's, of the mnemonic everyone knows. */
+const KEY =
+	'0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+
+const running: RunningNode[] = [];
+test.afterEach(async () => {
+	await Promise.all(running.splice(0).map((node) => node.close()));
+});
+
+async function start(options: StartNodeOptions = {}) {
+	const entries: LogEntry[] = [];
+	const printed: string[] = [];
+	const recorder: NodeHook = {onEntry: (entry) => void entries.push(entry)};
+	const node = await startNode({
+		port: 0,
+		print: (text) => printed.push(text),
+		...options,
+		hooks: [recorder, ...(options.hooks ?? [])],
+	});
+	running.push(node);
+	const transport = http(node.url);
+	const chain = {...foundry, id: node.chainId};
+	const client = createPublicClient({chain, transport, pollingInterval: 20});
+	const wallet = createWalletClient({
+		account: privateKeyToAccount(KEY),
+		chain,
+		transport,
+	});
+	/** The entries once there are `count` of them. */
+	const logged = async (count: number) => {
+		await expect.poll(() => entries.length).toBeGreaterThanOrEqual(count);
+		expect(entries).toHaveLength(count);
+		return entries;
+	};
+	const deploy = async (data: `0x${string}`) => {
+		const hash = await wallet.sendTransaction({data});
+		const {contractAddress} = await client.waitForTransactionReceipt({hash});
+		return contractAddress!;
+	};
+	return {node, entries, printed, client, wallet, logged, deploy};
+}
+
+const blockZero = (node: RunningNode) =>
+	node
+		.request({method: 'eth_getBlockByNumber', params: ['0x0', false]})
+		.then((block) => (block as {hash: string}).hash);
+
+test('has the accounts of Hardhat, funded', async () => {
+	const {node, client} = await start();
+	expect(node.accounts).toHaveLength(20);
+	// anvil's first, and the eleventh, which only Hardhat has
+	expect(node.accounts[0]).toBe('0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266');
+	expect(node.accounts[10]).toBe('0xbcd4042de499d14e55001ccbb24a551f3b954096');
+	expect(await client.getBalance({address: node.accounts[19]})).toBe(
+		parseEther('10000'),
+	);
+	expect(await client.getChainId()).toBe(31337);
+});
+
+test('each start is another chain, whose head is dated now', async () => {
+	const {node, client} = await start();
+	const other = await start();
+	expect(await blockZero(node)).not.toBe(await blockZero(other.node));
+	const {timestamp} = await client.getBlock();
+	expect(Math.abs(Number(timestamp) - Date.now() / 1000)).toBeLessThan(5);
+});
+
+test('mines on an interval, and keeps the state of past blocks', async () => {
+	const {client, wallet, node} = await start({blockTime: 0.05});
+	const address = node.accounts[1];
+	const before = await client.getBlockNumber({cacheTime: 0});
+	const hash = await wallet.sendTransaction({to: address, value: 5n});
+	await client.waitForTransactionReceipt({hash});
+	await expect
+		.poll(() => client.getBlockNumber({cacheTime: 0}))
+		.toBeGreaterThan(before + 3n);
+	expect(await client.getBalance({address, blockNumber: before})).toBe(
+		parseEther('10000'),
+	);
+	expect(await client.getBalance({address})).toBe(parseEther('10000') + 5n);
+});
+
+test('says what it is, and that it has no subscriptions', async () => {
+	const {client, printed, logged} = await start();
+	const ask = (method: string, params: unknown[] = []) =>
+		client.request({method, params} as never) as Promise<unknown>;
+	expect(await ask('web3_clientVersion')).toMatch(/^webevm-node\/\d/);
+	await expect(ask('eth_subscribe', ['newHeads'])).rejects.toThrow('WebSocket');
+	await expect(ask('eth_newFilter', [{}])).rejects.toMatchObject({
+		code: -32601,
+	});
+	await expect(ask('eth_newFilter', [{}])).rejects.toMatchObject({
+		code: -32601,
+	});
+	expect(await logged(2)).toEqual([
+		{kind: 'unsupported', method: 'eth_subscribe'},
+		{kind: 'unsupported', method: 'eth_newFilter'},
+	]);
+	expect(printed).toEqual([
+		'method eth_subscribe is not supported (reported once)',
+		'method eth_newFilter is not supported (reported once)',
+	]);
+});
+
+test('reports a transaction, with what it wrote to console.log', async () => {
+	const {wallet, node, deploy, logged, printed} = await start();
+	const address = await deploy(loggingHi);
+	const hash = await wallet.sendTransaction({
+		to: address,
+		data: '0xaabbccdd',
+		value: 0n,
+		gas: 100_000n,
+	});
+	const [creation, call] = await logged(2);
+	expect(creation).toMatchObject({
+		kind: 'transaction',
+		to: null,
+		contractAddress: address,
+		reverted: false,
+	});
+	expect(call).toMatchObject({
+		kind: 'transaction',
+		hash,
+		blockNumber: 3,
+		from: node.accounts[0],
+		to: address,
+		input: '0xaabbccdd',
+		gas: 100_000n,
+		reverted: false,
+		consoleLogs: ['hi'],
+	});
+	expect(call).not.toHaveProperty('revertData');
+	await expect.poll(() => printed.length).toBe(2);
+	const gasUsed = (call as {gasUsed: bigint}).gasUsed;
+	expect(printed[1]).toBe(
+		[
+			`transaction ${hash} in block 3`,
+			`  from ${node.accounts[0]}`,
+			`  to ${address} (function 0xaabbccdd)`,
+			`  gas used ${gasUsed} of 100000`,
+			`  console.log: hi`,
+		].join('\n'),
+	);
+});
+
+test('reports a mined failure with what it reverted with', async () => {
+	const {wallet, deploy, logged} = await start();
+	const failing: `0x${string}`[] = [];
+	for (const code of [
+		reverting,
+		revertingWithNothing,
+		endless,
+		loggingHiThenReverting,
+	])
+		failing.push(await deploy(code));
+	for (const to of failing) await wallet.sendTransaction({to, gas: 100_000n});
+	const entries = (await logged(8)).slice(4);
+	const last = (entry: LogEntry) => formatEntry(entry).lines.slice(4 - 1);
+	expect(entries.map((e) => (e as {reverted: boolean}).reverted)).toEqual([
+		true,
+		true,
+		true,
+		true,
+	]);
+	expect(last(entries[0])).toEqual(['reverted with 0xdeadbeef']);
+	expect(last(entries[1])).toEqual(['reverted with no data']);
+	expect(last(entries[2])).toEqual([
+		'reverted with no data, having used nearly all its gas: probably out of gas',
+	]);
+	// Written once, though the node ran it twice to find the data.
+	expect(last(entries[3])).toEqual([
+		'reverted with 0xdeadbeef',
+		'console.log: hi',
+	]);
+	expect(formatEntry(entries[0]).title).toContain('FAILED transaction');
+});
+
+test('reports the calls that fail or write, and no other', async () => {
+	const {client, node, deploy, logged} = await start();
+	const quiet = node.accounts[1];
+	const writes = await deploy(loggingHi);
+	const fails = await deploy(reverting);
+	const failsToo = await deploy(loggingHiThenReverting);
+	await client.call({to: quiet});
+	await Promise.all([
+		client.call({to: writes}),
+		expect(client.call({to: fails})).rejects.toThrow(),
+		expect(client.call({to: failsToo})).rejects.toThrow(),
+	]);
+	await expect(
+		client.estimateGas({to: fails, account: quiet}),
+	).rejects.toThrow();
+	// The three calls were sent at once, so they may arrive in any order.
+	const order = [writes, fails, failsToo];
+	const calls = (
+		(await logged(7)).slice(3) as Extract<LogEntry, {kind: 'call'}>[]
+	).sort(
+		(a, b) =>
+			a.method.localeCompare(b.method) ||
+			order.indexOf(a.call.to!) - order.indexOf(b.call.to!),
+	);
+	expect(
+		calls.map((c) => [c.method, c.call.to, c.error?.data, c.consoleLogs]),
+	).toEqual([
+		['eth_call', writes, undefined, ['hi']],
+		['eth_call', fails, '0xdeadbeef', []],
+		['eth_call', failsToo, '0xdeadbeef', ['hi']],
+		['eth_estimateGas', fails, '0xdeadbeef', []],
+	]);
+	expect(formatEntry(calls[1]).title).toBe(`FAILED eth_call to ${fails}`);
+});
+
+test('reports a transaction it refuses, sent by the node or signed', async () => {
+	const {wallet, node, logged} = await start();
+	const [from, to] = node.accounts;
+	const signed = await wallet.signTransaction({
+		to,
+		gas: 30_000_000n,
+		nonce: 0,
+		maxFeePerGas: 10n ** 10n,
+	});
+	const send = (method: string, params: unknown[]) =>
+		expect(node.request({method, params})).rejects.toThrow(
+			'gas limit too high',
+		);
+	await send('eth_sendRawTransaction', [signed]);
+	await send('eth_sendTransaction', [{from, to, gas: '0x1c9c380'}]);
+	const [raw, sent] = await logged(2);
+	expect(raw).toMatchObject({
+		kind: 'refused',
+		method: 'eth_sendRawTransaction',
+	});
+	expect(raw).not.toHaveProperty('call');
+	expect(sent).toMatchObject({kind: 'refused', call: {from, to}});
+	expect(formatEntry(sent).title).toBe(`REFUSED eth_sendTransaction to ${to}`);
+	expect(formatEntry(sent).lines[0]).toContain('gas limit too high');
+});
+
+test('a hook adds lines, may ask the node, and cannot break it', async () => {
+	const asked: unknown[] = [];
+	const errors: unknown[] = [];
+	const {error} = console;
+	console.error = (...args) => errors.push(args);
+	try {
+		const {wallet, node, deploy, logged, printed} = await start({
+			hooks: [
+				{
+					onEntry() {
+						throw new Error('broken');
+					},
+				},
+				async ({chainId, request}) => ({
+					async onEntry(entry) {
+						if (entry.kind !== 'transaction' || !entry.to) return;
+						// a call that writes to console.log, which nobody but the hook asked for
+						asked.push(
+							await request({
+								method: 'eth_call',
+								params: [{to: entry.to}, 'latest'],
+							}),
+						);
+						return [`seen on ${chainId}`];
+					},
+				}),
+			],
+		});
+		const address = await deploy(loggingHi);
+		await wallet.sendTransaction({to: address});
+		await logged(2);
+		await expect.poll(() => printed.length).toBe(2);
+		expect(printed[1].split('\n').at(-1)).toBe('  seen on 31337');
+		expect(asked).toEqual(['0x']);
+		await node.close();
+		running.splice(0);
+		expect(printed).toHaveLength(2);
+		expect(errors).toHaveLength(2);
+	} finally {
+		console.error = error;
+	}
+});
+
+test('a slow log keeps what a revert took away', async () => {
+	const {node, deploy, logged} = await start({
+		hooks: [{onEntry: () => new Promise((r) => setTimeout(r, 60))}],
+	});
+	const [from] = node.accounts;
+	const to = await deploy(loggingHiThenReverting);
+	const ask = (method: string, ...params: unknown[]) =>
+		node.request({method, params});
+	const send = () => ask('eth_sendTransaction', {from, to, gas: '0x186a0'});
+	const snapshot = await ask('evm_snapshot');
+	const first = await send();
+	await new Promise((r) => setTimeout(r, 20)); // less than the hook takes
+	await ask('evm_revert', snapshot);
+	expect(await send()).toBe(first); // the same transaction, so the same hash
+	const [, ...sent] = await logged(3);
+	for (const entry of sent)
+		expect(entry).toMatchObject({
+			hash: first,
+			revertData: '0xdeadbeef',
+			consoleLogs: ['hi'],
+		});
+});
+
+test('answers in the order of the requests, as the node alone does', async () => {
+	const {node} = await start();
+	const ask = (method: string, params: unknown[] = []) =>
+		node.request({method, params});
+	const to = node.accounts[1];
+	const probe = '0x0000000000000000000000000000000000005714';
+	// NUMBER, returned as a word
+	await ask('evm_setCode', [probe, '0x435f5260205ff3']);
+	const call = () => ask('eth_call', [{to: probe}, 'latest']).then(Number);
+	const [before, , between, , after] = await Promise.all([
+		call(),
+		ask('evm_mine'),
+		call(),
+		ask('eth_sendTransaction', [{from: to, to}]).then(() => ask('evm_mine')),
+		call(),
+	]);
+	expect([before, between]).toEqual([1, 2]);
+	expect(after).toBeGreaterThanOrEqual(2);
+});
+
+test('a hook that never answers is dropped, and does not hold a close', async () => {
+	test.setTimeout(20_000);
+	const errors: string[] = [];
+	const {error} = console;
+	console.error = (text) => errors.push(text);
+	try {
+		let calls = 0;
+		const options: StartNodeOptions = {
+			hooks: [
+				{
+					onEntry() {
+						calls++;
+						return new Promise(() => {});
+					},
+				},
+			],
+		};
+		const {node, printed} = await start(options);
+		await expect(node.request({method: 'a'})).rejects.toThrow();
+		await expect(node.request({method: 'b'})).rejects.toThrow();
+		await expect.poll(() => printed.length, {timeout: 8_000}).toBe(2);
+		expect(calls).toBe(1);
+		expect(errors).toEqual([expect.stringContaining('did not answer')]);
+
+		const other = await start(options);
+		await expect(other.node.request({method: 'a'})).rejects.toThrow();
+		const begun = Date.now();
+		await other.node.close();
+		expect(Date.now() - begun).toBeLessThan(3_000);
+	} finally {
+		console.error = error;
+	}
+});
+
+test('refuses options it cannot use, by name', async () => {
+	for (const [options, message] of [
+		[{port: 70_000}, 'the port must be'],
+		[{chainId: 0}, 'the chain id must be'],
+		[{accounts: 1.5}, 'the number of accounts must be'],
+		[{blockTime: 0}, 'the block time must be'],
+		[{blockTime: 3_000_000}, 'the block time must be'],
+		[{mnemonic: 'not a mnemonic'}, 'mnemonic'],
+	] as const)
+		await expect(startNode(options)).rejects.toThrow(message);
+});

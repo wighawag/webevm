@@ -95,6 +95,11 @@ jobs:
       - name: devnode tests, revm specs on evm2
         run: pnpm --filter @webevm/devnode test:evm2 --project=${{ matrix.browser }}
 
+      # @webevm/node runs in Node, not in a browser, so one leg of the matrix is enough.
+      - name: node tests
+        if: matrix.browser == 'chromium'
+        run: pnpm --filter @webevm/node test
+
       # The cross-backend GATE. What is asserted here is load-INVARIANT --
       # execution-gas equality and keccak-chain equality across every backend --
       # which is precisely what survives a noisy shared CI runner. The MGas/s and
