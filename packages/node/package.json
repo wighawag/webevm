@@ -1,6 +1,6 @@
 {
 	"name": "@webevm/node",
-	"version": "0.0.0",
+	"version": "0.1.0",
 	"description": "A local Ethereum node on a port, for wallets, web apps and deploy tools: webevm behind JSON-RPC over HTTP, as a command.",
 	"keywords": [
 		"ethereum",
