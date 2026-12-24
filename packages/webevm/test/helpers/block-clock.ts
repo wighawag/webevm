@@ -30,6 +30,9 @@
  *   - `loadClears`: `loadState` drops a pending next timestamp.
  *   - `pinned`: with `blockEnv.timestamp` and no cheat, every mined block keeps
  *     the pinned value (the default is unchanged); an interval counts from it.
+ *   - `exact`: a timestamp a JS number cannot hold is not rounded, by the clock,
+ *     by a call at an older block or in the hash BLOCKHASH answers.
+ *   - `malformedHead`: a dump whose head is malformed is refused, loading nothing.
  *   - `refusals`: what each cheat refuses, with which code.
  *
  * ENGINE-PARAMETERISED: test/block-clock.spec.ts runs it on the default engine
@@ -395,6 +398,84 @@ async function pinnedChecks(makeEngine: EngineFactory | undefined) {
 	}
 }
 
+/** `TIMESTAMP`, and `BLOCKHASH` of the calldata's number, returned as a word. */
+const TIMESTAMP_READER = '0x0000000000000000000000000000000000005715';
+const HASH_READER = '0x0000000000000000000000000000000000005716';
+
+async function exactChecks(makeEngine: EngineFactory | undefined) {
+	const node = await nodeWith(makeEngine, {
+		stateHistory: {blocks: 8},
+		initialState: {
+			[TIMESTAMP_READER]: {code: '0x425f5260205ff3'},
+			[HASH_READER]: {code: '0x5f35405f5260205ff3'},
+		},
+	});
+	const at = 2n ** 53n + 1n; // the first integer a number rounds
+	const call = (to: string, block: string, data = '0x') =>
+		rq(node, 'eth_call', [{to, data}, block]) as Promise<string>;
+	try {
+		await rq(node, 'evm_setNextBlockTimestamp', [q(at)]);
+		await rq(node, 'evm_mine');
+		const sameAgain = await outcome(
+			rq(node, 'evm_setNextBlockTimestamp', [q(at)]),
+		);
+		await rq(node, 'anvil_setBlockTimestampInterval', [1]);
+		await rq(node, 'evm_mine');
+		await rq(node, 'evm_mine');
+		const {hash} = (await rq(node, 'eth_getBlockByNumber', ['0x1', false])) as {
+			hash: string;
+		};
+		return {
+			at: at.toString(),
+			sameAgain,
+			readAt: await Promise.all(
+				['0x1', '0x2', '0x3'].map(async (n) =>
+					BigInt(await call(TIMESTAMP_READER, n)).toString(),
+				),
+			),
+			hash,
+			blockHash: await call(
+				HASH_READER,
+				'latest',
+				'0x' + '1'.padStart(64, '0'),
+			),
+		};
+	} finally {
+		await node.dispose();
+	}
+}
+
+/** A dump whose head no block can be made of is refused with nothing loaded. */
+async function malformedHeadChecks(makeEngine: EngineFactory | undefined) {
+	const source = await nodeWith(makeEngine);
+	const node = await nodeWith(makeEngine);
+	const balance = () =>
+		rq(node, 'eth_getBalance', [account.address, 'latest']) as Promise<string>;
+	try {
+		await rq(source, 'evm_setBalance', [account.address, '0x1']);
+		await rq(source, 'evm_mine');
+		const dump = await source.dumpState();
+		delete (dump.blocks.at(-1) as Partial<(typeof dump.blocks)[0]>)
+			.baseFeePerGas;
+		const before = {balance: await balance(), head: await head(node)};
+		const refused = await node.loadState(dump).then(
+			() => false,
+			() => true,
+		);
+		const after = {balance: await balance(), head: await head(node)};
+		return {
+			refused,
+			unchanged:
+				before.balance === after.balance &&
+				before.head.ts === after.head.ts &&
+				(await rq(node, 'eth_blockNumber')) === '0x0',
+		};
+	} finally {
+		await source.dispose();
+		await node.dispose();
+	}
+}
+
 async function refusalChecks(makeEngine: EngineFactory | undefined) {
 	const node = await nodeWith(makeEngine);
 	try {
@@ -445,6 +526,8 @@ export async function runBlockClockChecks(
 		refusedKeepsNext: await refusedKeepsNextChecks(m),
 		loadClears: await loadClearsChecks(m),
 		pinned: await pinnedChecks(m),
+		exact: await exactChecks(m),
+		malformedHead: await malformedHeadChecks(m),
 		refusals: await refusalChecks(m),
 	};
 }

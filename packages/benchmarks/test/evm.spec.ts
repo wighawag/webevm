@@ -112,7 +112,13 @@ const collected: Record<string, unknown>[] = [];
  * change that grows it, and say why in the changeset. A red assertion here means
  * either that or an accidental import into the core graph.
  *
- * RE-PINNED THIRTY-ONE TIMES SINCE. Most recent first:
+ * RE-PINNED THIRTY-TWO TIMES SINCE. Most recent first:
+ *
+ * 527.9 -> 528.4 KB raw / 160.9 -> 161.1 KB gzip, ONLY THE HEAD KEEPS ITS `Block`:
+ * the other blocks are rebuilt from their header record when a read needs one
+ * (`blockOf`), and `hex` builds its string in one piece, so that a stored hash costs
+ * its characters and not the chain of its appends. A mined block went from 36 KB of
+ * memory to 1.2 KB. Nothing was imported.
  *
  * 455.6 -> 463.1 KB raw / 137.6 -> 140.2 KB gzip, by `persistence-log`
  * (ADR 0019): persistence saves one record per block over a base dump instead
@@ -543,7 +549,7 @@ const collected: Record<string, unknown>[] = [];
  * read 424.7. Run `pnpm build` before trusting this test, which is why the repo's
  * `verify` is `format:check && build && test`, in that order.
  */
-const DEFAULT_ENTRY_BASELINE = {rawKB: 527.9, gzipKB: 160.9};
+const DEFAULT_ENTRY_BASELINE = {rawKB: 528.4, gzipKB: 161.1};
 const GZIP_SLACK = 1.01;
 
 // Build + serve once for the whole file (the cut contains all backends).
