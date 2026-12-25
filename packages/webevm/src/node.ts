@@ -1629,20 +1629,8 @@ export async function createNodeWithInternals(
 		parentHash = block.hash();
 	}
 
-	/**
-	 * Mine `txs` into a block. With `replay` (a block record of the persistence
-	 * log, ADR 0019) the block is REBUILT rather than mined: its header fields are
-	 * the record's rather than the clock's and the options', and it delivers no
-	 * console-log entry, emits no head and writes no record, since it is a block
-	 * the chain already had.
-	 */
-	async function executeAndMine(
-		txs: SubmittedTx[],
-		replay?: PersistedBlockRecord,
-	): Promise<{blockNumber: number; blockHash: string; txHashes: string[]}> {
-		// The store's base dump, if it is owed, goes first: it is the state this
-		// block is mined on, and its record follows it in the log.
-		if (!replay && baseOwed) await payOwedBase();
+	/** The block the node would mine now, or the one `replay` records, before its transactions run. */
+	function nextBlock(replay?: PersistedBlockRecord): Block {
 		const number = replay
 			? BigInt(replay.number)
 			: (blockEnv?.number ?? BigInt(latestNumber + 1));
@@ -1655,8 +1643,7 @@ export async function createNodeWithInternals(
 		// for the block that does get mined. A replayed block carries the timestamp
 		// it was mined with, so its hash comes out as it did then.
 		const timestamp = replay ? BigInt(replay.timestamp) : plannedTimestamp();
-		const spendsNextTimestamp = !replay && nextTimestamp !== undefined;
-		const block = createBlock(
+		return createBlock(
 			{
 				header: {
 					number,
@@ -1680,8 +1667,70 @@ export async function createNodeWithInternals(
 			},
 			{common},
 		);
+	}
+
+	/** Why a queued transaction was dropped, for the call that waits for it. */
+	const refusals = new WeakMap<SubmittedTx, unknown>();
+
+	/**
+	 * Run what can run of the queue, in the order it came. One that waits for an earlier
+	 * nonce is tried again after the others, since it may have come before it, and is
+	 * returned when that nonce never came. One that cannot run at its turn is `refused`.
+	 */
+	async function runQueued(
+		queued: readonly SubmittedTx[],
+		run: (submitted: SubmittedTx) => Promise<void>,
+		refused: (submitted: SubmittedTx, error: unknown) => void,
+	): Promise<SubmittedTx[]> {
+		for (let rest = queued; ; ) {
+			const waiting: SubmittedTx[] = [];
+			let anyRan = false;
+			for (const submitted of rest) {
+				const {tx, sender} = submitted;
+				if (tx.nonce > ((await sm.getAccount(sender))?.nonce ?? 0n)) {
+					waiting.push(submitted);
+					continue;
+				}
+				try {
+					await refuseIfSenderCannotSend(tx, sender);
+					await run(submitted);
+					anyRan = true;
+				} catch (error) {
+					refused(submitted, error);
+				}
+			}
+			if (!anyRan || waiting.length === 0) return waiting;
+			rest = waiting;
+		}
+	}
+
+	/**
+	 * Mine `txs` into a block. With `replay` (a block record of the persistence
+	 * log, ADR 0019) the block is REBUILT rather than mined: its header fields are
+	 * the record's rather than the clock's and the options', and it delivers no
+	 * console-log entry, emits no head and writes no record, since it is a block
+	 * the chain already had.
+	 *
+	 * A transaction that cannot run fails the whole block, and the caller hears why.
+	 * With `asQueue` there is no such caller: it is left out, and waits when an
+	 * earlier nonce of its sender may still come.
+	 */
+	async function executeAndMine(
+		submitted: SubmittedTx[],
+		{
+			replay,
+			asQueue = false,
+		}: {replay?: PersistedBlockRecord; asQueue?: boolean} = {},
+	): Promise<{blockNumber: number; blockHash: string; txHashes: string[]}> {
+		// The store's base dump, if it is owed, goes first: it is the state this
+		// block is mined on, and its record follows it in the log.
+		if (!replay && baseOwed) await payOwedBase();
+		const spendsNextTimestamp = !replay && nextTimestamp !== undefined;
+		const block = nextBlock(replay);
+		const blockBaseFee = block.header.baseFeePerGas!;
+		const timestamp = block.header.timestamp;
 		const blockHash = hex(block.hash());
-		const blockNumber = Number(number);
+		const blockNumber = Number(block.header.number);
 
 		const txHashes: string[] = [];
 		const blockLogs: SerializedLog[] = [];
@@ -1700,8 +1749,13 @@ export async function createNodeWithInternals(
 		// committed state: a batch that fails after that leaves a change no record
 		// describes, and the persistence log must then compact (ADR 0019).
 		let executed = false;
+		/** The last transaction the engine executed, whatever came after. */
+		let committed: SubmittedTx | undefined;
+		/** The transactions the block has. */
+		const txs: SubmittedTx[] = [];
 		try {
-			for (const {tx, raw, sender} of txs) {
+			const execute = async (current: SubmittedTx) => {
+				const {tx, raw, sender} = current;
 				// THE MINING PATH GOES THROUGH THE ENGINE. What comes back is the neutral
 				// `TransactionResult` — everything a receipt needs from an EVM and nothing
 				// else — so every line below is the NODE's own half: the block it landed in,
@@ -1718,7 +1772,7 @@ export async function createNodeWithInternals(
 				// installed one happens to speak. Nothing has been committed for this
 				// transaction when it throws: no receipt is built, no log is recorded, and
 				// the block below is never stored.
-				await refuseIfSenderCannotSend(tx, sender);
+				if (!asQueue) await refuseIfSenderCannotSend(tx, sender);
 				executed = true;
 				const res = await engine.transact({
 					tx,
@@ -1728,6 +1782,7 @@ export async function createNodeWithInternals(
 						? {}
 						: {recordCallsTo: consoleAddress}),
 				});
+				committed = current;
 				cumulativeGasUsed += res.gasUsed;
 				const h = txHashOf(tx);
 				if (consoleAddress !== undefined)
@@ -1800,8 +1855,21 @@ export async function createNodeWithInternals(
 				};
 				transactions.set(h, stx);
 				txHashes.push(h);
+				txs.push(current);
 				txIndex++;
-			}
+			};
+			if (asQueue)
+				pending.unshift(
+					...(await runQueued(submitted, execute, (one, error) => {
+						// Its writes are in the state already: the block cannot go on without it.
+						if (committed === one) throw error;
+						refusals.set(one, error);
+						console.warn(
+							`webevm: the queued transaction ${txHashOf(one.tx)} cannot be mined and is dropped: ${(error as Error).message}`,
+						);
+					})),
+				);
+			else for (const one of submitted) await execute(one);
 		} catch (e) {
 			if (executed && !replay) compactionNeeded = true;
 			throw e;
@@ -1894,9 +1962,42 @@ export async function createNodeWithInternals(
 		if (drop > 0) sealed.splice(0, drop);
 	}
 
+	/**
+	 * Mine what is queued. Under interval mining the queue holds the transactions of
+	 * clients that know nothing of each other, and a timer has nobody to refuse one to,
+	 * so one that cannot run must not cost the others their block. Under manual mining
+	 * the caller of `mine()` queued them, and hears of the first that cannot run.
+	 */
 	async function mineBlock() {
 		const batch = pending.splice(0, pending.length);
-		return executeAndMine(batch);
+		return executeAndMine(batch, {asQueue: miningConfig.type === 'interval'});
+	}
+
+	/**
+	 * Run `read` on the state the queued transactions will leave, and on the block they
+	 * will be in, then put everything back. A transaction sent now is mined after them,
+	 * so a gas limit measured without them can be too low for it. With nothing queued it
+	 * is the head's state and block.
+	 */
+	async function afterQueued<T>(
+		read: (block: Block) => Promise<T>,
+	): Promise<T> {
+		if (pending.length === 0)
+			return read(blockOf(blockStore.get(latestNumber)!));
+		const block = nextBlock();
+		await sm.checkpoint();
+		try {
+			await runQueued(
+				pending,
+				async ({tx, sender}) => {
+					await engine.transact({tx, sender, block});
+				},
+				() => {}, // the mining that meets it says so
+			);
+			return await read(block);
+		} finally {
+			await sm.revert();
+		}
 	}
 
 	/**
@@ -2275,7 +2376,16 @@ export async function createNodeWithInternals(
 			await executeAndMine([submitted]);
 		} else {
 			pending.push(submitted);
-			if (sync) await mineBlock();
+			if (sync) {
+				await mineBlock();
+				// Interval mining leaves out what cannot run, and this caller hears why.
+				if (refusals.has(submitted)) throw refusals.get(submitted);
+				const waits = pending.indexOf(submitted);
+				if (waits !== -1) {
+					pending.splice(waits, 1);
+					await refuseIfSenderCannotSend(submitted.tx, submitted.sender);
+				}
+			}
 		}
 		if (!sync) return h;
 		const r = receipts.get(h);
@@ -2379,8 +2489,8 @@ export async function createNodeWithInternals(
 	 *    the HEAD block. Pinning to the block you just read is the common case and it
 	 *    is almost always the head, so it must keep working. (`pending` is the head
 	 *    because in `manual`/`interval` mining the queued transactions have not
-	 *    executed yet and this node has no speculative pending state; the one
-	 *    exception is `eth_getTransactionCount`, which adds the sender's queued
+	 *    executed yet; the exceptions are the estimates, which run them first
+	 *    (`afterQueued`), and `eth_getTransactionCount`, which adds the sender's queued
 	 *    transactions so that two sends before a mine get two nonces. `safe` and
 	 *    `finalized` are the head because a local chain has no reorgs.) `earliest`
 	 *    is served while block 0 is the head or in the window.
@@ -3617,14 +3727,20 @@ export async function createNodeWithInternals(
 					...(k === undefined ? [] : historicalEntries(k)),
 					...parseStateOverrides(params[2], 'eth_estimateGas'),
 				];
-				const block = blockOf(blockStore.get(k ?? latestNumber)!);
+				const estimate = (block: Block) =>
+					withStateEntries(entries, () =>
+						withAuthorizations(params[0] ?? {}, 'eth_estimateGas', () =>
+							estimateGas(params[0] ?? {}, block, 'eth_estimateGas'),
+						),
+					);
+				// By default, and at `pending`, after the queued transactions, as anvil and
+				// Hardhat do. `latest`, a number or a hash is the state of that block.
+				const queued = params[1] == null || params[1] === 'pending';
 				return numHex(
 					await pureRead(() =>
-						withStateEntries(entries, () =>
-							withAuthorizations(params[0] ?? {}, 'eth_estimateGas', () =>
-								estimateGas(params[0] ?? {}, block, 'eth_estimateGas'),
-							),
-						),
+						queued
+							? afterQueued(estimate)
+							: estimate(blockOf(blockStore.get(k ?? latestNumber)!)),
 					),
 				);
 			}
@@ -3666,15 +3782,17 @@ export async function createNodeWithInternals(
 					p.gas != null
 						? BigInt(p.gas)
 						: await pureRead(() =>
-								estimateGas(
-									{
-										...p,
-										gas: undefined,
-										accessList: undefined,
-										authorizationList: undefined,
-									},
-									blockOf(blockStore.get(latestNumber)!),
-									'eth_fillTransaction',
+								afterQueued((block) =>
+									estimateGas(
+										{
+											...p,
+											gas: undefined,
+											accessList: undefined,
+											authorizationList: undefined,
+										},
+										block,
+										'eth_fillTransaction',
+									),
 								),
 							);
 				// Fee fields: legacy iff caller passed gasPrice (and no 1559 fields),
@@ -4699,7 +4817,7 @@ export async function createNodeWithInternals(
 					sender: createAddressFromString(sender),
 				};
 			});
-			out = await executeAndMine(txs, r);
+			out = await executeAndMine(txs, {replay: r});
 		} catch (e) {
 			throw refuseReplay(
 				`${at} cannot be replayed: ${(e as Error)?.message ?? e}`,
