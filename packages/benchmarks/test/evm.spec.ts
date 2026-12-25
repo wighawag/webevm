@@ -112,7 +112,11 @@ const collected: Record<string, unknown>[] = [];
  * change that grows it, and say why in the changeset. A red assertion here means
  * either that or an accidental import into the core graph.
  *
- * RE-PINNED THIRTY-TWO TIMES SINCE. Most recent first:
+ * RE-PINNED THIRTY-THREE TIMES SINCE. Most recent first:
+ *
+ * 528.4 -> 529.4 KB raw / 161.1 -> 161.5 KB gzip, THE QUEUE OF A NODE THAT DOES NOT
+ * MINE AT ONCE (ADR 0022): a timer leaves out what cannot run, and estimates run the
+ * queue first. The 1 KB is `runQueued` and `afterQueued`. Nothing was imported.
  *
  * 527.9 -> 528.4 KB raw / 160.9 -> 161.1 KB gzip, ONLY THE HEAD KEEPS ITS `Block`:
  * the other blocks are rebuilt from their header record when a read needs one
@@ -549,7 +553,7 @@ const collected: Record<string, unknown>[] = [];
  * read 424.7. Run `pnpm build` before trusting this test, which is why the repo's
  * `verify` is `format:check && build && test`, in that order.
  */
-const DEFAULT_ENTRY_BASELINE = {rawKB: 528.4, gzipKB: 161.1};
+const DEFAULT_ENTRY_BASELINE = {rawKB: 529.4, gzipKB: 161.5};
 const GZIP_SLACK = 1.01;
 
 // Build + serve once for the whole file (the cut contains all backends).

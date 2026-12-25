@@ -45,6 +45,7 @@
 		"src"
 	],
 	"dependencies": {
+		"@rocketh/core": "^0.32.0",
 		"@webevm/devnode": "workspace:^",
 		"evm2-wasm": "^0.1.0",
 		"webevm": "workspace:^"

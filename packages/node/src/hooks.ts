@@ -4,17 +4,23 @@
 import {resolve} from 'node:path';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
+import type {KnownContract} from '@rocketh/core';
 import type {LogEntry} from './entries.js';
 import type {RequestFunction} from './server.js';
 
 export interface NodeHook {
 	/**
+	 * The contracts this hook knows, for the node to name the calls, events and errors in
+	 * its log. Asked for each entry, and several times for one about a contract nobody
+	 * knows yet, so it gives the same array until something changes.
+	 */
+	contracts?(): readonly KnownContract[] | Promise<readonly KnownContract[]>;
+	/**
 	 * Called for each entry, in order. The lines it returns are printed under the
-	 * entry: the node knows no ABI, so this is where a hook that has some says what an
-	 * entry means. The next entry waits for it, for 5 seconds at most, after which the
+	 * entry. The next entry waits for it, for 5 seconds at most, after which the
 	 * hook is dropped. The node's clients never wait.
 	 */
-	onEntry(
+	onEntry?(
 		entry: LogEntry,
 	): readonly string[] | void | Promise<readonly string[] | void>;
 }
@@ -67,10 +73,11 @@ export async function loadHook(
 	}
 	if (
 		typeof hook !== 'function' &&
-		typeof (hook as NodeHook | undefined)?.onEntry !== 'function'
+		typeof (hook as NodeHook | undefined)?.onEntry !== 'function' &&
+		typeof (hook as NodeHook | undefined)?.contracts !== 'function'
 	)
 		throw new Error(
-			`the hook ${specifier} must export by default an object with an onEntry function, or a function that returns one`,
+			`the hook ${specifier} must export by default an object with an onEntry or a contracts function, or a function that returns one`,
 		);
 	return hook as HookSource;
 }

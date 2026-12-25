@@ -25,6 +25,7 @@ It needs Node.js 22 or later, and nothing else: no Foundry, no Hardhat.
 | `-b`, `--block-time` | none | mine a block every so many seconds, instead of one per transaction |
 | `-a`, `--accounts` | 20 | how many accounts to fund, with 10,000 ETH each |
 | `-m`, `--mnemonic` | the usual test one | what the accounts come from |
+| `--deployments` | none | a folder of rocketh's deployment records (`deployments/localhost`), to [name the contracts](#names) in the log |
 | `--hook` | none | a module that explains or observes what the node logs, see [Hooks](#hooks). Repeatable |
 
 **Each start is a new, empty chain**, and its block 0 has a hash no other start has, so tools that recognise a chain by it see that the node restarted. Block 0 has a date in the past for that reason. A first empty block, dated now, follows it.
@@ -48,22 +49,51 @@ REFUSED eth_sendRawTransaction
   nonce too low ...
 ```
 
-Empty blocks and calls that succeed are not logged. The node knows no ABI, so functions are shown by selector and errors by their raw data. A hook can say more.
+Empty blocks and calls that succeed are not logged.
+
+### Names
+
+The node knows no ABI, so by default it shows functions by selector and errors by their raw data, except the messages of `require` and panics. Give it the folder where [rocketh](https://rocketh.dev) saves its deployments, and it names what those contracts do:
+
+```sh
+webevm-node --deployments ./deployments/localhost
+```
+
+```text
+transaction 0x5c50...e1a7 in block 12
+  from 0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266
+  Registry.setMessage("hello")
+  gas used 45123 of 60000
+  Registry emitted MessageChanged(user: 0xf39f..., message: "hello")
+FAILED eth_estimateGas Registry.setMessage("")
+  reverted with InvalidMessage("")
+```
+
+The folder may be empty or missing at first: it is read again when it changes, whoever sent the transaction. Records of another chain (the last one, before you deploy again) are ignored.
+
+A deploy sends its transactions before it saves its records. So an entry about a contract nobody knows waits up to two seconds for its record, and is then printed with raw codes. Only the log waits, never a client.
+
+The records say nothing of an `evm_revert`: a contract deployed at the address of one that was taken away keeps the old name until its own record is written.
+
+An error is looked for in the contract that was called, then in every known one, since it may come from a contract further down the call. When several declare that code with another meaning, all are shown.
 
 For a mined transaction that failed, the node finds the revert data by running it again on the block that mined it.
 
 ## Hooks
 
-A hook sees each entry of the log as data, and may return lines to print under it:
+A hook sees each entry of the log as data, and may return lines to print under it. It may also give the contracts it knows, for the node to name them as above:
 
 ```js
 // my-hook.mjs
+const contracts = [{name: 'Registry', address: '0x...', abi: [/* ... */]}];
+
 export default ({chainId, request}) => ({
 	onEntry(entry) {
 		if (entry.kind === 'transaction' && entry.reverted) {
 			return [`look at ${entry.to} on ${chainId}`];
 		}
 	},
+	contracts: () => contracts,
 });
 ```
 
@@ -71,9 +101,9 @@ export default ({chainId, request}) => ({
 webevm-node --hook ./my-hook.mjs
 ```
 
-The module exports by default an object with an `onEntry` function, or a function that returns one. That function is given the `chainId` and a `request` to ask the node with, and what it reads through it is not logged. A transaction it sends is, so a hook that answers each transaction with another never ends. `--hook` takes a path, or the name of a package installed in the folder the command runs in. `entry.kind` is `transaction`, `call`, `refused` or `unsupported`, and the package exports the types (`NodeHook`, `LogEntry`).
+The module exports by default an object with `onEntry`, `contracts` or both, or a function that returns one. `contracts` is asked for each entry, so it should answer fast and give the same array until something changes. That function is given the `chainId` and a `request` to ask the node with, and what it reads through it is not logged. A transaction it sends is, so a hook that answers each transaction with another never ends. `--hook` takes a path, or the name of a package installed in the folder the command runs in. `entry.kind` is `transaction`, `call`, `refused` or `unsupported`, and the package exports the types (`NodeHook`, `LogEntry`).
 
-A hook may be asynchronous. The next entry waits for it, the clients of the node do not. A hook that throws is reported, and changes nothing else. One that takes more than 5 seconds is reported and no longer called.
+A hook may be asynchronous. The next entry waits for it, the clients of the node do not. A hook that throws is reported, and changes nothing else; one whose `contracts` throws is not asked for them again. A contract with no address or no ABI yet is left out. One that takes more than 5 seconds is reported and no longer called. Its lines are plain text: colour codes are printed as they are written.
 
 ## What it answers
 
@@ -99,7 +129,7 @@ console.log(node.url, node.accounts);
 await node.close();
 ```
 
-`startNode` takes `port`, `host`, `chainId`, `blockTime`, `accounts`, `mnemonic`, `hooks`, and `print`, where the log goes. A script or a test that needs no port can use `@webevm/devnode` directly.
+`startNode` takes `port`, `host`, `chainId`, `blockTime`, `accounts`, `mnemonic`, `hooks` (`rockethDeployments(folder)` is the one behind `--deployments`), and `print`, where the log goes. A script or a test that needs no port can use `@webevm/devnode` directly.
 
 ## License
 
