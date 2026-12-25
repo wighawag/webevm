@@ -45,3 +45,7 @@ Decide the honest resolution for 2 rather than the first that stops the symptom:
 ## Update (2026-10-27)
 
 Since `logs-carry-their-blocks-timestamp`, the orphaned receipts hole 2 leaves behind are no longer served naming a block that does not exist: `logToRpc` looks up each log's block for its `blockTimestamp` and throws when the block is missing, so `eth_getTransactionReceipt` for an earlier transaction of a refused batch now refuses. Fixing hole 2 so no receipt is recorded without its block makes that guard unreachable again.
+
+## Update (2026-12-25)
+
+Hole 1 is closed, and the comment about what still reaches the engine backstop is corrected: a fee below the base fee is refused at submission under every mining mode (`refuseIfBelowBaseFee`, `max fee per gas less than block base fee`), asserted per engine in the queued-transactions battery. Hole 2 no longer exists under `interval` mining, where what cannot run is refused at submission or left out of the block (ADR 0022). It is still open under `manual`.

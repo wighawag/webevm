@@ -604,14 +604,15 @@ export function createWasmEngine(
 			// it is the only thing that knows why (`NonceTooLow { tx: 0, state: 1 }`).
 			//
 			// IT IS A BACKSTOP NOW, NOT THE ANSWER A CALLER GETS. The node refuses a
-			// replayed nonce, an unreachable nonce, an unaffordable transaction and a
-			// gas limit below intrinsic gas ITSELF, above the seam and before this
-			// method is called (`refuseIfSenderCannotSend` and
-			// `refuseIfBelowIntrinsicGas` in ./node.ts), because those four are the
-			// same rules on every engine and only the node can state them in one
-			// vocabulary. What still reaches this line is a cause the node does not
-			// pre-check — EIP-3607, a type-3 transaction's blob fee, anything a later
-			// revm adds — and for those, revm's own words are the only ones there are.
+			// replayed nonce, an unreachable nonce, an unaffordable transaction, a sender
+			// that holds code (EIP-3607), a fee below the base fee and a gas limit below
+			// intrinsic gas ITSELF, above the seam and before this method is called
+			// (`refuseIfSenderCannotSend`, `refuseIfBelowBaseFee` and
+			// `refuseIfBelowIntrinsicGas` in ./node.ts), because those are the same rules
+			// on every engine and only the node can state them in one vocabulary. What
+			// still reaches this line is a cause the node does not pre-check: a type-3
+			// transaction's blob fee, anything a later revm adds. For those, revm's own
+			// words are the only ones there are.
 			if (outcome.status === 'validation-error') {
 				throw new Error(
 					`${entry}: the transaction is invalid and was NOT executed: ` +
