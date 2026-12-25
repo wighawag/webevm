@@ -4,7 +4,9 @@
  */
 export {startNode} from './start.js';
 export type {RunningNode, StartNodeOptions} from './start.js';
+export {rockethDeployments} from './deployments.js';
 export {formatEntry} from './entries.js';
+export type {ContractDecoder, KnownContract} from '@rocketh/core';
 export type {
 	CallEntry,
 	CallRequest,

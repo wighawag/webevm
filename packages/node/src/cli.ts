@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import {parseArgs} from 'node:util';
 import {DEFAULT_MNEMONIC} from '@webevm/devnode';
+import {rockethDeployments} from './deployments.js';
 import {loadHook} from './hooks.js';
 import {
 	DEFAULT_ACCOUNTS,
@@ -19,6 +20,8 @@ const HELP = `webevm-node: a local Ethereum node, for wallets, web apps and depl
   -b, --block-time <seconds> mine a block every so many seconds (default: one per transaction)
   -a, --accounts <count>     how many funded accounts (default ${DEFAULT_ACCOUNTS})
   -m, --mnemonic <words>     what the accounts come from (default: the usual test mnemonic)
+      --deployments <folder> name the contracts in the log, from the records rocketh saves there
+                             (deployments/localhost, say)
       --hook <module>        a module that explains or observes what the node logs (repeatable)
   -h, --help
   -v, --version
@@ -42,6 +45,7 @@ async function main() {
 			'block-time': {type: 'string', short: 'b'},
 			accounts: {type: 'string', short: 'a'},
 			mnemonic: {type: 'string', short: 'm'},
+			deployments: {type: 'string'},
 			hook: {type: 'string', multiple: true},
 			help: {type: 'boolean', short: 'h'},
 			version: {type: 'boolean', short: 'v'},
@@ -58,7 +62,12 @@ async function main() {
 		blockTime,
 		accounts: numberOf('accounts', values.accounts),
 		mnemonic: values.mnemonic,
-		hooks: await Promise.all((values.hook ?? []).map((hook) => loadHook(hook))),
+		hooks: [
+			...(values.deployments === undefined
+				? []
+				: [rockethDeployments(values.deployments)]),
+			...(await Promise.all((values.hook ?? []).map((hook) => loadHook(hook)))),
+		],
 	});
 
 	let closing = false;

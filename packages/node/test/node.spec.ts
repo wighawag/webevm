@@ -1,9 +1,16 @@
 import {test, expect} from '@playwright/test';
-import {createPublicClient, createWalletClient, http, parseEther} from 'viem';
+import {
+	createPublicClient,
+	createWalletClient,
+	http,
+	parseEther,
+	toFunctionSelector,
+} from 'viem';
 import {foundry} from 'viem/chains';
 import {privateKeyToAccount} from 'viem/accounts';
 import {formatEntry} from '../src/entries.js';
 import type {
+	KnownContract,
 	LogEntry,
 	NodeHook,
 	RunningNode,
@@ -374,6 +381,127 @@ test('a hook that never answers is dropped, and does not hold a close', async ()
 	} finally {
 		console.error = error;
 	}
+});
+
+test('names what the hooks know, and waits a moment for a new contract', async () => {
+	const abi = [
+		{
+			type: 'function',
+			name: 'poke',
+			stateMutability: 'nonpayable',
+			inputs: [],
+			outputs: [],
+		},
+		{type: 'error', name: 'collided', inputs: []},
+	] as const;
+	let known: KnownContract[] = [];
+	const {node, deploy, printed, logged} = await start({
+		hooks: [{contracts: () => known}],
+	});
+	const [from] = node.accounts;
+	const send = (to: string, data: string) =>
+		node.request({
+			method: 'eth_sendTransaction',
+			params: [{from, to, data, gas: '0x186a0'}],
+		});
+	const quiet = await deploy(loggingHi);
+	setTimeout(() => (known = [{name: 'Quiet', address: quiet, abi}]), 200);
+	const poke = toFunctionSelector('poke()');
+	await send(quiet, poke);
+	await send(quiet, '0x12345678');
+	await expect.poll(() => printed.length).toBe(3);
+	expect(printed[0]).toContain(`\n  created Quiet (${quiet})\n`);
+	expect(printed[1]).toContain('\n  Quiet.poke()\n');
+	expect(printed[2]).toContain(
+		`\n  to Quiet (${quiet}) (function 0x12345678)\n`,
+	);
+
+	// Nobody ever names these: the log goes on, all of it two seconds late and no more.
+	const begun = Date.now();
+	const stranger = await deploy(reverting);
+	for (let i = 0; i < 5; i++) await send(stranger, poke);
+	await expect.poll(() => printed.length).toBe(9);
+	expect(Date.now() - begun).toBeLessThan(3500);
+	expect(printed[8]).toContain(`\n  to ${stranger} (function ${poke})\n`);
+	await logged(9);
+});
+
+test('a hook whose contracts fail is told once, and asked no more', async () => {
+	const errors: unknown[] = [];
+	const {error} = console;
+	console.error = (...args) => errors.push(args);
+	try {
+		const {deploy, printed} = await start({
+			hooks: [
+				{
+					contracts() {
+						throw new Error('broken');
+					},
+				},
+			],
+		});
+		await deploy(loggingHi);
+		await deploy(loggingHi);
+		await expect.poll(() => printed.length).toBe(2);
+		expect(errors).toHaveLength(2);
+	} finally {
+		console.error = error;
+	}
+});
+
+test('a contract with no address yet costs no entry, nor does a call to no address', async () => {
+	const {node, deploy, printed} = await start({
+		hooks: [
+			{
+				contracts: () => [
+					{name: 'Later', address: undefined, abi: []} as never,
+				],
+			},
+		],
+	});
+	await deploy(loggingHi);
+	await expect(
+		node.request({
+			method: 'eth_sendTransaction',
+			params: [{from: node.accounts[0], to: 123}],
+		}),
+	).rejects.toThrow();
+	await expect.poll(() => printed.length).toBe(2);
+	expect(printed[1]).toContain('REFUSED eth_sendTransaction to 123');
+});
+
+test('closing prints the entry that waits for a name', async () => {
+	const {node, deploy, printed} = await start({hooks: [{contracts: () => []}]});
+	await deploy(loggingHi);
+	expect(printed).toEqual([]);
+	const begun = Date.now();
+	await node.close();
+	expect(Date.now() - begun).toBeLessThan(900);
+	expect(printed).toHaveLength(1);
+});
+
+test('a hook whose contracts never come is dropped', async () => {
+	const errors: unknown[] = [];
+	const {error} = console;
+	console.error = (...args) => errors.push(args);
+	try {
+		const {deploy, printed} = await start({
+			hooks: [{contracts: () => new Promise<never>(() => {})}],
+		});
+		await deploy(loggingHi);
+		await expect.poll(() => printed.length, {timeout: 8_000}).toBe(1);
+		expect(String(errors[0])).toContain('did not answer within 5 s');
+	} finally {
+		console.error = error;
+	}
+});
+
+test('no control character reaches the terminal', async () => {
+	const {node, printed} = await start();
+	const method = 'a\u001b[2J\u009b2J';
+	await expect(node.request({method})).rejects.toThrow();
+	await expect.poll(() => printed.length).toBe(1);
+	expect(printed[0]).toContain('method a\\u001b[2J\\u009b2J is not');
 });
 
 test('refuses options it cannot use, by name', async () => {

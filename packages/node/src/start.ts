@@ -4,12 +4,14 @@
 import {randomInt} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
+import type {KnownContract} from '@rocketh/core';
 import {createDevNode, DEFAULT_MNEMONIC} from '@webevm/devnode';
 import {RpcError} from 'webevm';
 import {consoleLog} from 'webevm/console-log';
 import {createEvm2Engine} from 'webevm/evm2';
 import {formatEntry} from './entries.js';
 import type {HookSource, NodeHook} from './hooks.js';
+import {decoderFor} from './names.js';
 import {observe} from './observe.js';
 import {serveJsonRpc, type RequestFunction} from './server.js';
 
@@ -113,6 +115,17 @@ async function within<T>(
 	}
 }
 
+/**
+ * Contracts and web pages choose some of the text (`console.log`, a method's name), so no control
+ * character but a tab or a line's end reaches the terminal.
+ */
+const printable = (text: string) =>
+	text.replace(
+		/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g,
+		(character) =>
+			`\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`,
+	);
+
 /** The answers that are the server's, in front of the node's. */
 function withServerMethods(request: RequestFunction): RequestFunction {
 	return async (args) => {
@@ -174,25 +187,75 @@ export async function startNode(
 	const answer = withServerMethods((args) =>
 		node.request(args as Parameters<typeof node.request>[0]),
 	);
+	let closing = false;
 	let closed = false;
-	const observed = observe(node, answer, async (entry) => {
-		if (closed) return;
-		const {title, lines} = formatEntry(entry);
-		const all = [...lines];
-		for (const hook of [...hooks]) {
-			try {
-				const lines = await within(HOOK_LIMIT_MS, hook.onEntry(entry));
-				if (lines === LATE) {
-					hooks.splice(hooks.indexOf(hook), 1);
-					console.error(
-						`webevm-node: a hook did not answer within ${HOOK_LIMIT_MS / 1000} s, and is no longer called`,
-					);
-				} else all.push(...(lines ?? []));
-			} catch (error) {
-				console.error('webevm-node: a hook failed:', error);
-			}
+	/** Hooks whose `contracts` failed: it is asked too often to go on failing. */
+	const nameless = new Set<NodeHook>();
+	/** What a hook gives, `undefined` when it fails. One that takes too long is dropped. */
+	async function ask<T>(
+		hook: NodeHook,
+		question: (hook: NodeHook) => T,
+	): Promise<Awaited<T> | undefined> {
+		try {
+			const given = await within(HOOK_LIMIT_MS, question(hook));
+			if (given !== LATE) return given as Awaited<T>;
+			if (closed) return undefined;
+			hooks.splice(hooks.indexOf(hook), 1);
+			console.error(
+				`webevm-node: a hook did not answer within ${HOOK_LIMIT_MS / 1000} s, and is no longer called`,
+			);
+		} catch (error) {
+			if (!closed) console.error('webevm-node: a hook failed:', error);
 		}
-		print([title, ...all.map((line) => `  ${line}`)].join('\n'));
+		return undefined;
+	}
+	const NO_CONTRACTS: readonly KnownContract[] = [];
+	let lists: (readonly KnownContract[])[] = [];
+	let contracts = NO_CONTRACTS;
+	/** The contracts of every hook, the same array while none of them changed. */
+	async function knownContracts() {
+		const given: (readonly KnownContract[])[] = [];
+		for (const hook of [...hooks])
+			if (hook.contracts && !nameless.has(hook)) {
+				const list = await ask(hook, (h) => h.contracts!());
+				if (closed) return contracts;
+				const usable = Array.isArray(list);
+				if (!usable) {
+					nameless.add(hook);
+					console.error(
+						'webevm-node: a hook gave no list of contracts, and is no longer asked for them',
+					);
+				}
+				given.push(usable ? list : NO_CONTRACTS);
+			}
+		if (
+			given.length !== lists.length ||
+			given.some((list, i) => list !== lists[i])
+		) {
+			lists = given;
+			contracts = given.flat();
+		}
+		return contracts;
+	}
+	const lastDecoder = {};
+	const observed = observe(node, answer, async (entry, madeAt) => {
+		if (closed) return;
+		const decoder = await decoderFor(
+			entry,
+			// Nobody can come to know a contract when no hook knows any.
+			hooks.some((hook) => hook.contracts && !nameless.has(hook)) ? madeAt : 0,
+			knownContracts,
+			() => closing,
+			lastDecoder,
+		);
+		if (closed) return;
+		const {title, lines} = formatEntry(entry, decoder);
+		const all = [...lines];
+		for (const hook of [...hooks])
+			if (hook.onEntry && !closed)
+				all.push(...((await ask(hook, (h) => h.onEntry!(entry))) ?? []));
+		if (closed) return;
+		print(printable([title, ...all.map((line) => `  ${line}`)].join('\n')));
 	});
 	const {request} = observed;
 	const release = async () => {
@@ -220,6 +283,7 @@ export async function startNode(
 			request,
 			async close() {
 				await server.close();
+				closing = true;
 				await within(CLOSE_LIMIT_MS, observed.settled());
 				closed = true;
 				await release();

@@ -56,14 +56,15 @@ export interface Observed {
 export function observe(
 	node: Pick<SlimNode, 'onNewHead' | 'onConsoleLog'>,
 	answer: RequestFunction,
-	onEntry: (entry: LogEntry) => Promise<void>,
+	onEntry: (entry: LogEntry, madeAt: number) => Promise<void>,
 ): Observed {
 	let reported: Promise<void> = Promise.resolve();
 	/** Entries are handed over in the order of these calls. */
 	function report(entries: () => Promise<LogEntry[]>) {
+		const madeAt = Date.now();
 		reported = reported
 			.then(async () => {
-				for (const entry of await entries()) await onEntry(entry);
+				for (const entry of await entries()) await onEntry(entry, madeAt);
 			})
 			.catch((error) => console.error('webevm-node: the log failed:', error));
 	}

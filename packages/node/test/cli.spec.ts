@@ -5,6 +5,7 @@ import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {toFunctionSelector} from 'viem';
 
 const cli = resolve(dirname(fileURLToPath(import.meta.url)), '../dist/cli.js');
 const children: ChildProcess[] = [];
@@ -119,6 +120,28 @@ test('loads hooks from the folder it runs in, and prints their lines', async () 
 		expect(missing.err).toContain(
 			'the hook no-such-package could not be loaded',
 		);
+	} finally {
+		rmSync(dir, {recursive: true, force: true});
+	}
+});
+
+test('--deployments names what the records of its own chain say', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'webevm-node-'));
+	try {
+		const node = run(['-p', '0', '--deployments', './records'], dir);
+		const url = await node.url();
+		const {hash} = await ask(url, 'eth_getBlockByNumber', ['0x0', false]);
+		const [from, to] = await ask(url, 'eth_accounts');
+		mkdirSync(join(dir, 'records'));
+		const write = (file: string, content: unknown) =>
+			writeFileSync(join(dir, 'records', file), JSON.stringify(content));
+		write('.chain', {chainId: '31337', genesisHash: hash});
+		const poke = {type: 'function', name: 'poke', inputs: [], outputs: []};
+		write('Registry.json', {address: to, abi: [poke]});
+		const data = toFunctionSelector('poke()');
+		await ask(url, 'eth_sendTransaction', [{from, to, data}]);
+		await expect.poll(() => node.out).toContain('\n  Registry.poke()\n');
+		expect(node.err).toBe('');
 	} finally {
 		rmSync(dir, {recursive: true, force: true});
 	}

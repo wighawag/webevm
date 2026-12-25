@@ -2,6 +2,7 @@
  * entries.ts: what the node reports about the requests it serves, as data (for a hook)
  * and as text (for the terminal).
  */
+import type {ContractDecoder} from '@rocketh/core';
 import type {RpcFailure} from './server.js';
 
 type Hex = `0x${string}`;
@@ -85,22 +86,40 @@ function ether(wei: bigint): string {
 	return `${digits.slice(0, -18)}${fraction ? `.${fraction}` : ''} ETH`;
 }
 
-/** The function a call names, as far as the node can tell without an ABI. */
-function selectorOf(input: string | undefined): string {
-	return input !== undefined && input.length >= 10
-		? ` (function ${input.slice(0, 10)})`
-		: '';
+/** A contract and what is called on it: `Registry.setMessage("hello")`, or what is known of it. */
+function describeTarget(
+	to: Hex,
+	input: Hex | undefined,
+	decoder: ContractDecoder | undefined,
+): string {
+	const call = input && decoder?.call(to, input);
+	if (call) return call;
+	const name = decoder?.nameOf(to);
+	const selector =
+		typeof input === 'string' && input.length >= 10
+			? ` (function ${input.slice(0, 10)})`
+			: '';
+	return `to ${name ? `${name} (${to})` : to}${selector}`;
 }
 
-function describeCall(call: CallRequest): string {
-	const input = call.input ?? call.data;
-	return call.to ? `to ${call.to}${selectorOf(input)}` : 'creating a contract';
-}
+const describeCall = (call: CallRequest, decoder?: ContractDecoder) =>
+	call.to
+		? // what a client sent: it may not be an address at all
+			describeTarget(
+				call.to,
+				call.input ?? call.data,
+				typeof call.to === 'string' ? decoder : undefined,
+			)
+		: 'creating a contract';
 
-function revertLine({revertData, gas, gasUsed}: TransactionEntry): string {
+function revertLine(
+	{revertData, gas, gasUsed, to}: TransactionEntry,
+	decoder: ContractDecoder | undefined,
+): string {
 	if (revertData === undefined)
 		return 'reverted, but not when run again: it depended on state that changed, or on its gas';
-	if (revertData !== '0x') return `reverted with ${revertData}`;
+	if (revertData !== '0x')
+		return `reverted with ${decoder?.revert(revertData, to) ?? revertData}`;
 	// A call gets at most 63/64 of the gas, so one that ran out of it leaves its caller 1/64.
 	return gasUsed * 64n >= gas * 63n
 		? 'reverted with no data, having used nearly all its gas: probably out of gas'
@@ -114,23 +133,44 @@ const consoleLines = (logs: string[]) =>
 			.map((line, i) => (i === 0 ? `console.log: ${line}` : `  ${line}`)),
 	);
 
-function failureLines(error: RpcFailure): string[] {
+function failureLines(
+	error: RpcFailure,
+	to: Hex | null | undefined,
+	decoder: ContractDecoder | undefined,
+): string[] {
+	const reason =
+		typeof error.data === 'string' &&
+		decoder?.revert(error.data as Hex, typeof to === 'string' ? to : null);
+	if (reason) return [`reverted with ${reason}`];
 	return typeof error.data === 'string' && error.data !== '0x'
 		? [`${error.message}`, `data: ${error.data}`]
 		: [error.message];
 }
 
-/** An entry as text: a title, then its details. */
-export function formatEntry(entry: LogEntry): {title: string; lines: string[]} {
+/** An entry as text: a title, then its details. `decoder` names what it knows. */
+export function formatEntry(
+	entry: LogEntry,
+	decoder?: ContractDecoder,
+): {title: string; lines: string[]} {
 	switch (entry.kind) {
 		case 'transaction': {
 			const lines = [`from ${entry.from}`];
-			if (entry.to) lines.push(`to ${entry.to}${selectorOf(entry.input)}`);
+			if (entry.to) lines.push(describeTarget(entry.to, entry.input, decoder));
 			else if (entry.reverted) lines.push('creating a contract');
-			else lines.push(`created ${entry.contractAddress}`);
+			else {
+				const name =
+					entry.contractAddress && decoder?.nameOf(entry.contractAddress);
+				lines.push(
+					`created ${name ? `${name} (${entry.contractAddress})` : entry.contractAddress}`,
+				);
+			}
 			if (entry.value > 0n) lines.push(`value ${ether(entry.value)}`);
 			lines.push(`gas used ${entry.gasUsed} of ${entry.gas}`);
-			if (entry.reverted) lines.push(revertLine(entry));
+			if (entry.reverted) lines.push(revertLine(entry, decoder));
+			for (const log of entry.logs) {
+				const event = decoder?.event(log);
+				if (event) lines.push(event);
+			}
 			lines.push(...consoleLines(entry.consoleLogs));
 			return {
 				title: `${entry.reverted ? 'FAILED transaction' : 'transaction'} ${entry.hash} in block ${entry.blockNumber}`,
@@ -139,16 +179,18 @@ export function formatEntry(entry: LogEntry): {title: string; lines: string[]} {
 		}
 		case 'call':
 			return {
-				title: `${entry.error ? 'FAILED ' : ''}${entry.method} ${describeCall(entry.call)}`,
+				title: `${entry.error ? 'FAILED ' : ''}${entry.method} ${describeCall(entry.call, decoder)}`,
 				lines: [
-					...(entry.error ? failureLines(entry.error) : []),
+					...(entry.error
+						? failureLines(entry.error, entry.call.to, decoder)
+						: []),
 					...consoleLines(entry.consoleLogs),
 				],
 			};
 		case 'refused':
 			return {
-				title: `REFUSED ${entry.method}${entry.call ? ` ${describeCall(entry.call)}` : ''}`,
-				lines: failureLines(entry.error),
+				title: `REFUSED ${entry.method}${entry.call ? ` ${describeCall(entry.call, decoder)}` : ''}`,
+				lines: failureLines(entry.error, entry.call?.to, decoder),
 			};
 		case 'unsupported':
 			return {
