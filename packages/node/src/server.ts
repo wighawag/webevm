@@ -100,9 +100,14 @@ function send(response: ServerResponse, status: number, body?: object) {
 		response.writeHead(status).end();
 		return;
 	}
+	const bytes = Buffer.from(JSON.stringify(body));
 	response
-		.writeHead(status, {'content-type': 'application/json'})
-		.end(JSON.stringify(body));
+		.writeHead(status, {
+			'content-type': 'application/json',
+			// Without it Node sends the body in chunks, which SolDB's client does not read.
+			'content-length': bytes.length,
+		})
+		.end(bytes);
 }
 
 function listen(server: Server, port: number, host: string): Promise<void> {

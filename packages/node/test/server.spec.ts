@@ -1,5 +1,6 @@
 import {test, expect} from '@playwright/test';
 import {request as httpRequest} from 'node:http';
+import {connect} from 'node:net';
 import {
 	serveJsonRpc,
 	type RequestFunction,
@@ -43,6 +44,60 @@ async function post(url: string, body: unknown) {
 		body: text === '' ? undefined : JSON.parse(text),
 	};
 }
+
+/** The answer as it is on the wire: `fetch` reads one in chunks without saying so. */
+async function onTheWire(port: number, method: string, body = '') {
+	const socket = connect(port, '127.0.0.1');
+	socket.write(
+		`${method} / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n` +
+			`content-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+	);
+	const chunks: Buffer[] = [];
+	for await (const chunk of socket) chunks.push(chunk);
+	const answer = Buffer.concat(chunks);
+	const end = answer.indexOf('\r\n\r\n');
+	const [status, ...headers] = answer.subarray(0, end).toString().split('\r\n');
+	return {
+		status: Number(status.split(' ')[1]),
+		headers: Object.fromEntries(
+			headers.map((line) => line.toLowerCase().split(': ', 2)),
+		) as Record<string, string>,
+		body: answer.subarray(end + 4),
+	};
+}
+
+test('says how long each answer is, in bytes', async () => {
+	const {port} = await serve(echo);
+	const call = (params: unknown[]) =>
+		JSON.stringify({id: 1, method: 'a', params});
+	const long = 'é'.repeat(200_000);
+	for (const [method, body, status] of [
+		['POST', call([]), 200],
+		['POST', call(['déjà vu, 世界, 🎲']), 200],
+		['POST', call([long]), 200],
+		['POST', `[${call(['é'])},${call([2])}]`, 200],
+		['POST', JSON.stringify({id: 1, method: 'revert'}), 200],
+		['POST', '{', 200],
+		['GET', '', 405],
+	] as const) {
+		const answer = await onTheWire(port, method, body);
+		expect(answer.status).toBe(status);
+		expect(answer.headers).not.toHaveProperty('transfer-encoding');
+		expect(answer.headers['content-length']).toBe(String(answer.body.length));
+		expect(() => JSON.parse(answer.body.toString())).not.toThrow();
+	}
+	// What has no body has no length either (RFC 9110): a preflight, a notification.
+	for (const [method, body] of [
+		['OPTIONS', ''],
+		['POST', '{"method":"a"}'],
+	]) {
+		const answer = await onTheWire(port, method, body);
+		expect(answer.status).toBe(204);
+		expect(answer.headers).not.toHaveProperty('content-length');
+		expect(answer.headers).not.toHaveProperty('transfer-encoding');
+		expect(answer.body).toHaveLength(0);
+	}
+});
 
 test('answers a request, and gives null for no result', async () => {
 	const {url} = await serve(echo);
