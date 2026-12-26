@@ -1,13 +1,17 @@
 import {test, expect} from '@playwright/test';
 import {
+	BaseError,
 	createPublicClient,
 	createWalletClient,
+	FeeCapTooLowError,
 	http,
+	InsufficientFundsError,
+	NonceTooLowError,
 	parseEther,
 	toFunctionSelector,
 } from 'viem';
 import {foundry} from 'viem/chains';
-import {privateKeyToAccount} from 'viem/accounts';
+import {generatePrivateKey, privateKeyToAccount} from 'viem/accounts';
 import {formatEntry} from '../src/entries.js';
 import type {
 	KnownContract,
@@ -106,6 +110,82 @@ test('mines on an interval, and keeps the state of past blocks', async () => {
 	);
 	expect(await client.getBalance({address})).toBe(parseEther('10000') + 5n);
 });
+
+/** The viem error, of the types a client tells apart, that `send` fails with. */
+async function refusal(send: Promise<unknown>) {
+	const error = await send.then(
+		() => undefined,
+		(e: unknown) => e,
+	);
+	if (!(error instanceof BaseError)) return error ?? 'accepted';
+	for (const type of [
+		InsufficientFundsError,
+		NonceTooLowError,
+		FeeCapTooLowError,
+	])
+		if (error.walk((e) => e instanceof type)) return type.name;
+	return error;
+}
+
+for (const [name, blockTime] of [
+	['at once', undefined],
+	['on an interval', 3600],
+] as const)
+	test(`refuses what cannot be mined when it is sent, mining ${name}`, async () => {
+		const {client, wallet, node, entries} = await start({blockTime});
+		const poor = privateKeyToAccount(generatePrivateKey());
+		const to = node.accounts[1];
+		const transfer = {
+			to,
+			value: 1n,
+			gas: 21_000n,
+			maxFeePerGas: 2_000_000_000n,
+			maxPriorityFeePerGas: 0n,
+		};
+		const signing = createWalletClient({
+			account: poor,
+			chain: wallet.chain,
+			transport: http(node.url),
+		});
+		const unfunded = createWalletClient({
+			account: poor.address,
+			chain: wallet.chain,
+			transport: http(node.url),
+		});
+		await client.request({
+			method: 'hardhat_impersonateAccount',
+			params: [poor.address],
+		} as never);
+		const outcomes = [
+			// `eth_sendRawTransaction` and `eth_sendRawTransactionSync`
+			await refusal(signing.sendTransaction(transfer)),
+			await refusal(signing.sendTransactionSync(transfer)),
+			// `eth_sendTransaction`, with the gas and without it
+			await refusal(unfunded.sendTransaction(transfer)),
+			await refusal(unfunded.sendTransaction({to, value: 1n})),
+			// a funded account, over what it has
+			await refusal(
+				wallet.sendTransaction({...transfer, value: parseEther('10000')}),
+			),
+			await refusal(
+				wallet.sendTransaction({...transfer, maxFeePerGas: 1n, nonce: 0}),
+			),
+		];
+		expect(outcomes).toEqual([
+			...Array(5).fill('InsufficientFundsError'),
+			'FeeCapTooLowError',
+		]);
+		const hash = await wallet.sendTransaction(transfer);
+		await node.request({method: 'evm_mine', params: []});
+		await client.waitForTransactionReceipt({hash});
+		expect(
+			await refusal(wallet.sendTransaction({...transfer, value: 2n, nonce: 0})),
+		).toBe('NonceTooLowError');
+		// The log says each of them too.
+		await expect
+			.poll(() => entries.filter(({kind}) => kind === 'refused').length)
+			.toBe(7);
+	});
 
 test('says what it is, and that it has no subscriptions', async () => {
 	const {client, printed, logged} = await start();

@@ -112,7 +112,12 @@ const collected: Record<string, unknown>[] = [];
  * change that grows it, and say why in the changeset. A red assertion here means
  * either that or an accidental import into the core graph.
  *
- * RE-PINNED THIRTY-THREE TIMES SINCE. Most recent first:
+ * RE-PINNED THIRTY-FOUR TIMES SINCE. Most recent first:
+ *
+ * 529.4 -> 530.7 KB raw / 161.5 -> 161.9 KB gzip, WHAT THE TIMER WOULD DROP IS REFUSED
+ * WHEN IT IS SENT (ADR 0022). The 1.3 KB is the check at submission and three refusals
+ * in the node's own words (below the base fee, a sender that holds code, an estimate of
+ * a value the sender does not have), most of it their text. Nothing was imported.
  *
  * 528.4 -> 529.4 KB raw / 161.1 -> 161.5 KB gzip, THE QUEUE OF A NODE THAT DOES NOT
  * MINE AT ONCE (ADR 0022): a timer leaves out what cannot run, and estimates run the
@@ -553,7 +558,7 @@ const collected: Record<string, unknown>[] = [];
  * read 424.7. Run `pnpm build` before trusting this test, which is why the repo's
  * `verify` is `format:check && build && test`, in that order.
  */
-const DEFAULT_ENTRY_BASELINE = {rawKB: 529.4, gzipKB: 161.5};
+const DEFAULT_ENTRY_BASELINE = {rawKB: 530.7, gzipKB: 161.9};
 const GZIP_SLACK = 1.01;
 
 // Build + serve once for the whole file (the cut contains all backends).

@@ -30,6 +30,10 @@ It needs Node.js 22 or later, and nothing else: no Foundry, no Hardhat.
 
 **Each start is a new, empty chain**, and its block 0 has a hash no other start has, so tools that recognise a chain by it see that the node restarted. Block 0 has a date in the past for that reason. A first empty block, dated now, follows it.
 
+**A transaction that cannot be mined is refused when it is sent**, with or without `--block-time`: a sender that cannot pay, a nonce already used, a fee below the base fee, a gas limit too low or too high. viem and wallets show the reason as they do for any node.
+
+With `--block-time`, a transaction waits for the next block, and one case is only known then: it could run when it was sent, and no longer can, because its sender spent the money in between or another transaction with the same nonce came first. It is dropped, the log says why, and its client gets no receipt. Sending the same transaction again returns the reason. A transaction whose nonce is ahead is kept until the ones before it come, if its sender can pay for it.
+
 Ctrl-C, a closed terminal and a normal `kill` all stop it cleanly.
 
 ## The log
@@ -115,9 +119,11 @@ What it does not have, compared with anvil or `hardhat node`:
 - **Keeping the chain across restarts.**
 - WebSocket and `eth_subscribe`. viem and ethers poll over HTTP.
 - Filters (`eth_newFilter`): viem polls `eth_getLogs` instead.
+- Transactions from a contract, even an impersonated one (`sender not an eoa`).
+- Replacing a waiting transaction by one with the same nonce and a higher fee: the first one is mined.
 - `eth_getProof`, traces (`debug_*`), `hardhat_reset`, and changing how it mines while it runs.
 
-Those answer a real `-32601` error, and the log names each one once.
+The methods it lacks answer a real `-32601` error, and the log names each one once.
 
 ## From a script
 
