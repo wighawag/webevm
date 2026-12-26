@@ -166,9 +166,9 @@ const EMPTY_LOGS_BLOOM = '0x' + '00'.repeat(256);
 const DEFAULT_READ_BUDGET = 30_000_000n;
 
 /**
- * HOW MANY EXECUTIONS `eth_estimateGas`'s SEARCH MAY SPEND, after the two it
- * always spends (the run at the upper bound, and the one that confirms the
- * measured consumption).
+ * HOW MANY EXECUTIONS `eth_estimateGas`'s SEARCH MAY SPEND, after the run at the
+ * upper bound and the one that confirms the measured consumption. A later block adds
+ * one run, and a second search with its own budget when the limit must be raised.
  *
  * The bound is not a safety net for a search that might not terminate — the
  * search below bisects a bigint window and always does — it is a COST CEILING.
@@ -1647,7 +1647,7 @@ export async function createNodeWithInternals(
 	}
 
 	/** The block the node would mine now, or the one `replay` records, before its transactions run. */
-	function nextBlock(replay?: PersistedBlockRecord): Block {
+	function nextBlock(replay?: PersistedBlockRecord, at?: bigint): Block {
 		const number = replay
 			? BigInt(replay.number)
 			: (blockEnv?.number ?? BigInt(latestNumber + 1));
@@ -1657,7 +1657,9 @@ export async function createNodeWithInternals(
 		// spent only once the block is stored, so a refused transaction leaves it
 		// for the block that does get mined. A replayed block carries the timestamp
 		// it was mined with, so its hash comes out as it did then.
-		const timestamp = replay ? BigInt(replay.timestamp) : plannedTimestamp();
+		const timestamp = replay
+			? BigInt(replay.timestamp)
+			: (at ?? plannedTimestamp());
 		return createBlock(
 			{
 				header: {
@@ -1728,6 +1730,29 @@ export async function createNodeWithInternals(
 				? {allowContractSender: true}
 				: {}),
 		});
+	}
+
+	/** When the interval timer fires next, in milliseconds. */
+	let nextTick: number | undefined;
+
+	/**
+	 * `block`, the next one if it were mined now, at the time it may really have: when the
+	 * timer fires, or a second later, since the clock may tick between an estimate and its
+	 * transaction. Undefined when its time is set, by `blockEnv` or a time cheat.
+	 */
+	function laterThan(block: Block): Block | undefined {
+		if (
+			blockEnv?.timestamp !== undefined ||
+			nextTimestamp !== undefined ||
+			timestampInterval !== undefined
+		)
+			return undefined;
+		const soon = block.header.timestamp + 1n;
+		const tick =
+			nextTick === undefined
+				? soon
+				: BigInt(Math.floor(nextTick / 1000)) + timeOffset;
+		return nextBlock(undefined, tick > soon ? tick : soon);
 	}
 
 	/** Why a queued transaction was dropped, for the call that waits for it. */
@@ -2009,16 +2034,16 @@ export async function createNodeWithInternals(
 
 	/**
 	 * Run `read` on the state the queued transactions will leave, and on the block they
-	 * will be in, then put everything back. A transaction sent now is mined after them,
-	 * so a gas limit measured without them can be too low for it. With nothing queued it
-	 * is the head's state and block.
+	 * will be in, then put everything back. A transaction sent now is mined after them
+	 * and in that block, so a gas limit measured without them, or at the time and number
+	 * of the head, can be too low for it. The time is the one a block mined now would
+	 * have, as on anvil and Hardhat; an estimate also allows for a later one
+	 * ({@link laterThan}).
 	 */
 	async function afterQueued<T>(
 		read: (block: Block) => Promise<T>,
 	): Promise<T> {
-		if (pending.length === 0)
-			return read(blockOf(blockStore.get(latestNumber)!));
-		return rehearse(pending, read);
+		return pending.length === 0 ? read(nextBlock()) : rehearse(pending, read);
 	}
 
 	/**
@@ -2695,8 +2720,8 @@ export async function createNodeWithInternals(
 	 *    the HEAD block. Pinning to the block you just read is the common case and it
 	 *    is almost always the head, so it must keep working. (`pending` is the head
 	 *    because in `manual`/`interval` mining the queued transactions have not
-	 *    executed yet; the exceptions are the estimates, which run them first
-	 *    (`afterQueued`), and `eth_getTransactionCount`, which adds the sender's queued
+	 *    executed yet; the exceptions are the estimates, which run them first and
+	 *    are measured in the next block (`afterQueued`), and `eth_getTransactionCount`, which adds the sender's queued
 	 *    transactions so that two sends before a mine get two nonces. `safe` and
 	 *    `finalized` are the head because a local chain has no reorgs.) `earliest`
 	 *    is served while block 0 is the head or in the window.
@@ -2980,14 +3005,65 @@ export async function createNodeWithInternals(
 			to: t.to,
 			value: t.value,
 			gas: t.gas,
-			gasPrice: t.gasPrice,
+			// What it pays, once mined, and until then the most it may pay, as geth says it.
+			gasPrice:
+				t.gasPrice ??
+				(t.blockHash === undefined
+					? t.maxFeePerGas
+					: (receipts.get(t.hash)?.effectiveGasPrice ?? t.maxFeePerGas)),
 			...(t.maxFeePerGas == null ? {} : {maxFeePerGas: t.maxFeePerGas}),
 			...(t.maxPriorityFeePerGas == null
 				? {}
 				: {maxPriorityFeePerGas: t.maxPriorityFeePerGas}),
 			input: t.input,
 			type: numHex(t.type),
-			chainId: numHex(chainId),
+			...signedFields(t.type, hexToBytes(t.raw)),
+		};
+	}
+
+	/**
+	 * What only the signed bytes say, read off their RLP. Every record has them, those of
+	 * the first webevm included, so a chain saved before this reports the same as one made
+	 * now, on a node of another chain id too. For an impersonated sender the signature is
+	 * the one the higher layer made up (ADR 0002).
+	 *
+	 * NO `yParity` BESIDE `v`, as on Hardhat: ethers 6.0 to 6.6 throws on an answer that
+	 * has both (anvil and geth send both), and `v` is that parity but for a legacy one.
+	 */
+	function signedFields(type: number, raw: Uint8Array) {
+		const fields = RLP.decode(type === 0 ? raw : raw.subarray(1)) as any[];
+		const number = (bytes: Uint8Array) => numHex(bytesToBigInt(bytes));
+		const [v, r, s] = fields.slice(-3).map(number);
+		if (type === 0) {
+			// EIP-155's `v` holds the chain id, and before it (27 or 28) none is signed for.
+			const chain = (BigInt(v) - 35n) / 2n;
+			return {...(BigInt(v) >= 35n && {chainId: numHex(chain)}), v, r, s};
+		}
+		// `[chainId, nonce, fee or fees, gasLimit, to, value, data, accessList, ...]`
+		const lists = type === 1 ? 7 : 8;
+		return {
+			chainId: number(fields[0]),
+			accessList: (fields[lists] as [Uint8Array, Uint8Array[]][]).map(
+				([address, storageKeys]) => ({
+					address: hex(address),
+					storageKeys: storageKeys.map((key) => hex(key)),
+				}),
+			),
+			...(type === 4 && {
+				authorizationList: (fields[lists + 1] as Uint8Array[][]).map(
+					([chain, address, nonce, yParity, r, s]) => ({
+						chainId: number(chain),
+						address: hex(address),
+						nonce: number(nonce),
+						yParity: number(yParity),
+						r: number(r),
+						s: number(s),
+					}),
+				),
+			}),
+			v,
+			r,
+			s,
 		};
 	}
 
@@ -3660,13 +3736,24 @@ export async function createNodeWithInternals(
 	 * `overhead`. That last clause is load-bearing: `refuseIfBelowIntrinsicGas`
 	 * points callers HERE for "the number a transaction needs", so the node must
 	 * never refuse a limit it has just recommended.
+	 *
+	 * ## A block that comes later than now
+	 *
+	 * With `later`, the answer is tried once more in that block, and when it does not hold
+	 * there it is raised to what does: a contract whose cost follows the clock would
+	 * otherwise fail whenever a second passes between the estimate and the block. Measured
+	 * on a game's tests: of 8,599 transactions, the 8,525 mined in the second they were
+	 * estimated in all succeeded, and 6 of the 74 others ran out of gas. `later` only ever
+	 * raises a limit: a request that fails there at every limit keeps its answer.
 	 */
 	async function estimateGas(
 		p: any,
 		block: Block,
 		// The `source` of the console-log entries of the top probe, when
-		// `consoleLog({estimateGas: 'first'})` records it.
-		source: 'eth_estimateGas' | 'eth_fillTransaction',
+		// `consoleLog({estimateGas: 'first'})` records it. Undefined for the search in
+		// `later`, whose request was recorded already.
+		source: 'eth_estimateGas' | 'eth_fillTransaction' | undefined,
+		later?: Block,
 	): Promise<bigint> {
 		const dataHex: string = p.data ?? p.input ?? '0x';
 		const isCreate = !p.to;
@@ -3743,6 +3830,12 @@ export async function createNodeWithInternals(
 
 		const probe = (limit: bigint, recordCallsTo?: Address) =>
 			evmCall(p, block, limit - overhead, recordCallsTo);
+		const answer = async (limit: bigint): Promise<bigint> => {
+			if (!later || !(await evmCall(p, later, limit - overhead)).error)
+				return limit;
+			const raised = await estimateGas(p, later, undefined).catch(() => limit);
+			return raised > limit ? raised : limit;
+		};
 
 		// 1) THE UPPER BOUND, run first: a request that cannot succeed with all the
 		// gas there is cannot succeed at all, and the caller learns that here rather
@@ -3750,12 +3843,13 @@ export async function createNodeWithInternals(
 		//
 		// CONSOLE LOGGING RECORDS THIS EXECUTION AND NO OTHER, and only when
 		// `consoleLog({estimateGas: 'first'})` asked (ADR 0018): the search
-		// re-executes the request up to about twenty times, and viem estimates
+		// re-executes the request up to about thirty times, and viem estimates
 		// before nearly every send. Its entries are delivered here, once the engine
 		// has returned and BEFORE either refusal below is thrown, so a reverting
 		// estimation still prints what it logged, as a reverting `eth_call` does.
-		const top = await probe(cap, estimateConsoleAddress);
-		if (estimateConsoleAddress !== undefined)
+		const recorded = source && estimateConsoleAddress;
+		const top = await probe(cap, recorded);
+		if (source && recorded)
 			deliverConsoleLog(recordedCallsOf(top, source), (d) => ({
 				...d,
 				source,
@@ -3846,7 +3940,7 @@ export async function createNodeWithInternals(
 		const measured = top.executionGasUsed + overhead;
 		const consumed = measured < minimum ? minimum : measured;
 		if (consumed >= cap) return cap;
-		if (!(await probe(consumed)).error) return consumed;
+		if (!(await probe(consumed)).error) return answer(consumed);
 
 		// 3) THE SEARCH, in two phases. `low` FAILS and `high` SUCCEEDS at every
 		// point, so `high` is at all times a limit this transaction has been PROVEN
@@ -3885,7 +3979,7 @@ export async function createNodeWithInternals(
 			if ((await probe(mid)).error) low = mid;
 			else high = mid;
 		}
-		return high;
+		return answer(high);
 	}
 
 	// ---------- the EIP-1193 dispatcher ----------
@@ -3952,19 +4046,19 @@ export async function createNodeWithInternals(
 					...(k === undefined ? [] : historicalEntries(k)),
 					...parseStateOverrides(params[2], 'eth_estimateGas'),
 				];
-				const estimate = (block: Block) =>
+				const estimate = (block: Block, later?: Block) =>
 					withStateEntries(entries, () =>
 						withAuthorizations(params[0] ?? {}, 'eth_estimateGas', () =>
-							estimateGas(params[0] ?? {}, block, 'eth_estimateGas'),
+							estimateGas(params[0] ?? {}, block, 'eth_estimateGas', later),
 						),
 					);
-				// By default, and at `pending`, after the queued transactions, as anvil and
-				// Hardhat do. `latest`, a number or a hash is the state of that block.
+				// By default, and at `pending`, after the queued transactions and in the next
+				// block, as anvil and Hardhat do. `latest`, a number or a hash is the state of that block.
 				const queued = params[1] == null || params[1] === 'pending';
 				return numHex(
 					await pureRead(() =>
 						queued
-							? afterQueued(estimate)
+							? afterQueued((block) => estimate(block, laterThan(block)))
 							: estimate(blockOf(blockStore.get(k ?? latestNumber)!)),
 					),
 				);
@@ -4017,6 +4111,7 @@ export async function createNodeWithInternals(
 										},
 										block,
 										'eth_fillTransaction',
+										laterThan(block),
 									),
 								),
 							);
@@ -5302,7 +5397,10 @@ export async function createNodeWithInternals(
 	 */
 	let minePending = false;
 	if (miningConfig.type === 'interval') {
+		const {intervalMs} = miningConfig;
+		nextTick = Date.now() + intervalMs;
 		intervalTimer = setInterval(() => {
+			nextTick = Date.now() + intervalMs;
 			if (minePending) return;
 			minePending = true;
 			// The flag is cleared as the job STARTS rather than when it finishes, so a
@@ -5312,7 +5410,7 @@ export async function createNodeWithInternals(
 				minePending = false;
 				return logged(mineBlock);
 			}).catch(reportCompactionFailure);
-		}, miningConfig.intervalMs);
+		}, intervalMs);
 	}
 
 	// wrap mine() to persist

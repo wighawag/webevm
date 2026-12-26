@@ -169,6 +169,7 @@ import {runRevmGenesisCheats} from './revm-genesis-cheats.js';
 import {runGenesisTimestampChecks} from './genesis-timestamp.js';
 import {runBlockClockChecks} from './block-clock.js';
 import {runQueuedTransactionChecks} from './queued-transactions.js';
+import {runTransactionFieldChecks} from './transaction-fields.js';
 import {runStateCheatAliasChecks} from './state-cheat-aliases.js';
 import {runSnapshotChecks} from './snapshots.js';
 import {createRevmEngine} from '../../src/revm.js';
@@ -481,6 +482,7 @@ const cut: CodeUnderTest = {
 			ctx.params.mode === 'hardforks' ||
 			ctx.params.mode === 'block-clock' ||
 			ctx.params.mode === 'queued-transactions' ||
+			ctx.params.mode === 'transaction-fields' ||
 			ctx.params.mode === 'state-cheat-aliases' ||
 			ctx.params.mode === 'snapshots'
 		) {
@@ -499,6 +501,10 @@ const cut: CodeUnderTest = {
 					results.revmBlockClock = await runBlockClockChecks({makeEngine});
 				else if (ctx.params.mode === 'queued-transactions')
 					results.revmQueuedTransactions = await runQueuedTransactionChecks({
+						makeEngine,
+					});
+				else if (ctx.params.mode === 'transaction-fields')
+					results.revmTransactionFields = await runTransactionFieldChecks({
 						makeEngine,
 					});
 				else if (ctx.params.mode === 'state-cheat-aliases')

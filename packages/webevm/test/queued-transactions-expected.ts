@@ -29,6 +29,48 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 	expect(interval.status).toBe('0x1');
 	expect(interval.afterwards).toBeLessThanOrEqual(interval.default);
 
+	for (const type of ['auto', 'manual', 'interval']) {
+		const n = c.nextBlock[type];
+		expect(n.times, type).toEqual({
+			plain: 1_700_000_100,
+			moved: 1_700_000_107,
+		});
+		expect(n.next).toEqual(Array(3).fill([1_800_000_001, 2]));
+		expect(n.same).toBe(true);
+		// The head, for who names it, and for every call.
+		expect(n.head).toEqual(Array(5).fill([1_700_000_100, 1]));
+		expect(n.clock).toEqual({default: 43_111, latest: 23_312});
+		expect(n.untouched).toBe(true);
+		expect(n.reverted).toBe(true);
+		expect(n.mined).toBe(true);
+		expect(n.status).toBe('0x1');
+	}
+
+	for (const type of ['auto', 'manual', 'interval']) {
+		const l = c.later[type];
+		// Odd seconds cost more. For a node that mines at once or on demand one of the two
+		// blocks is odd, whatever the second. The timer here fires an hour from now, in a
+		// second of the same parity as this one, so there it is one or the other.
+		for (const limit of l.everySecond)
+			expect(limit, type).toBeGreaterThan(
+				type === 'interval' ? 23_000 : 43_000,
+			);
+		expect(new Set(l.everySecond).size).toBe(1);
+		expect(l.logged).toBe(l.everySecond.length);
+		// The timer's block is after the change, and the others' is not.
+		expect(l.writes, type).toBeGreaterThan(
+			type === 'interval' ? 43_000 : 23_000,
+		);
+		if (type !== 'interval') expect(l.writes).toBeLessThan(24_000);
+		expect(l.writesLatest).toBeLessThan(24_000);
+		// It only ever raises a limit: what works now is not refused for later.
+		expect(l.reverts).toBeLessThan(22_000);
+		expect(l.set).toBeLessThan(24_000);
+		expect(l.capped).toBeLessThan(24_000);
+		expect(l.offset).toBeGreaterThan(type === 'interval' ? 43_000 : 23_000);
+		if (type !== 'interval') expect(l.offset).toBeLessThan(24_000);
+	}
+
 	const i = c.interval;
 	expect(i.one).toEqual({waiting: null, second: 1, first: 1, other: 1});
 	expect(i.stillWaiting).toBe(null);
