@@ -26,6 +26,7 @@
  */
 import {createIndexedDBPersistence} from '../../src/index.js';
 import {createNode} from '../../src/node.js';
+import {consoleLog} from '../../src/console-log.js';
 import type {NodeOptions, SlimNode} from '../../src/types.js';
 import {privateKeyToAccount} from 'viem/accounts';
 import {keccak256} from 'viem';
@@ -295,12 +296,18 @@ const after = (time: number, what: 'writes' | 'reverts') =>
 	'0x63' +
 	time.toString(16).padStart(8, '0') +
 	'4211' +
-	(what === 'writes' ? '5f5500' : '600a57005b5f5ffd');
+	(what === 'writes' ? '5f5500' : '600b57005b5f5ffd');
+
+/** `console.log()`, then what CLOCK does. */
+const LOUD_CLOCK = '0x0000000000000000000000000000000000000ddd';
+const LOUD_CLOCK_CODE =
+	'0x6351973ec95f525f5f6004601c73000000000000000000636f6e736f6c652e6c6f675afa50' +
+	CLOCK_CODE.slice(2);
 
 /** The clock is the machine's here, as on a node somebody uses. */
 async function laterChecks(makeEngine: EngineFactory | undefined) {
 	const now = Math.floor(Date.now() / 1000);
-	const [WRITES, REVERTS_THEN] = [0xbbb, 0xccc].map(
+	const [WRITES, REVERTS_THEN, WRITES_AFTER_OFFSET] = [0xbbb, 0xccc, 0xeee].map(
 		(n) => `0x${n.toString(16).padStart(40, '0')}`,
 	);
 	const out: Record<string, any> = {};
@@ -309,10 +316,13 @@ async function laterChecks(makeEngine: EngineFactory | undefined) {
 		const node = await nodeWith(undefined, type, {
 			...(engine && {engine}),
 			blockEnv: undefined,
+			consoleLog: consoleLog({estimateGas: 'first', onLog: () => {}}),
 			initialState: {
 				[CLOCK]: {code: CLOCK_CODE},
 				[WRITES]: {code: after(now + 1800, 'writes')},
 				[REVERTS_THEN]: {code: after(now + 1800, 'reverts')},
+				[WRITES_AFTER_OFFSET]: {code: after(now + 9000, 'writes')},
+				[LOUD_CLOCK]: {code: LOUD_CLOCK_CODE},
 			},
 		});
 		try {
@@ -320,21 +330,36 @@ async function laterChecks(makeEngine: EngineFactory | undefined) {
 				Number(
 					await rq(node, 'eth_estimateGas', {from: A.address, to}, ...block),
 				);
-			// One second of two is odd, so one of the two blocks it allows for is.
-			const everySecond = [await estimate(CLOCK)];
+			let logged = 0;
+			node.onConsoleLog(() => logged++);
+			// One second of two is odd, so one of the two blocks it allows for is. The
+			// request is logged once, whether it is searched for once or twice.
+			const everySecond = [await estimate(LOUD_CLOCK)];
 			if (type === 'auto')
 				for (const wait of [350, 350, 350]) {
 					await new Promise((r) => setTimeout(r, wait));
-					everySecond.push(await estimate(CLOCK));
+					everySecond.push(await estimate(LOUD_CLOCK));
 				}
 			out[type] = {
 				everySecond,
 				writes: await estimate(WRITES),
 				writesLatest: await estimate(WRITES, 'latest'),
 				reverts: await estimate(REVERTS_THEN),
+				logged,
+				// Enough now, and too low then: the caller's cap stands.
+				capped: Number(
+					await rq(node, 'eth_estimateGas', {
+						from: A.address,
+						to: WRITES,
+						gas: '0x7530',
+					}),
+				),
 			};
+			// The timer's block is moved by the clock's offset too.
+			await rq(node, 'evm_increaseTime', 7200);
+			out[type].offset = await estimate(WRITES_AFTER_OFFSET);
 			// With its time set, the block is known, and the limit is exact.
-			await rq(node, 'evm_setNextBlockTimestamp', (now + 100) * 2);
+			await rq(node, 'evm_setNextBlockTimestamp', (now + 10_000) * 2);
 			out[type].set = await estimate(CLOCK);
 		} finally {
 			await node.dispose();

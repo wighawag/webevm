@@ -166,9 +166,9 @@ const EMPTY_LOGS_BLOOM = '0x' + '00'.repeat(256);
 const DEFAULT_READ_BUDGET = 30_000_000n;
 
 /**
- * HOW MANY EXECUTIONS `eth_estimateGas`'s SEARCH MAY SPEND, after the two it
- * always spends (the run at the upper bound, and the one that confirms the
- * measured consumption).
+ * HOW MANY EXECUTIONS `eth_estimateGas`'s SEARCH MAY SPEND, after those it
+ * always spends (the run at the upper bound, the one that confirms the measured
+ * consumption, and the one in a later block).
  *
  * The bound is not a safety net for a search that might not terminate — the
  * search below bisects a bigint window and always does — it is a COST CEILING.

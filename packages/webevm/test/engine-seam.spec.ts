@@ -68,7 +68,7 @@ test('engine seam (default @ethereumjs/evm, injected engine, reads and transacti
 	// deliberately touches no state — moved no ether. There is no longer a fallback
 	// to the node's own @ethereumjs/vm, which would have credited the recipient for
 	// real and hidden the fact that the engine never ran.
-	expect(c.stubCallsAfterTx).toBe(5);
+	expect(c.stubCallsAfterTx).toBe(c.stubCallsSeen);
 	expect(c.stubTransactCount).toBe(1);
 	expect(c.stubTxStatus).toBe('success');
 	expect(c.stubTxGasUsed).toBe('21000');

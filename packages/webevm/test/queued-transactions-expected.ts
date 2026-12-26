@@ -48,10 +48,15 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 
 	for (const type of ['auto', 'manual', 'interval']) {
 		const l = c.later[type];
-		// At any second for a node that mines at once or on demand. The timer here fires an
-		// hour from now, in a second of the same parity as this one.
-		if (type !== 'interval')
-			for (const limit of l.everySecond) expect(limit, type).toBe(43_111);
+		// Odd seconds cost more. For a node that mines at once or on demand one of the two
+		// blocks is odd, whatever the second. The timer here fires an hour from now, in a
+		// second of the same parity as this one, so there it is one or the other.
+		for (const limit of l.everySecond)
+			expect(limit, type).toBeGreaterThan(
+				type === 'interval' ? 23_000 : 43_000,
+			);
+		expect(new Set(l.everySecond).size).toBe(1);
+		expect(l.logged).toBe(l.everySecond.length);
 		// The timer's block is after the change, and the others' is not.
 		expect(l.writes, type).toBeGreaterThan(
 			type === 'interval' ? 43_000 : 23_000,
@@ -61,6 +66,9 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 		// It only ever raises a limit: what works now is not refused for later.
 		expect(l.reverts).toBeLessThan(22_000);
 		expect(l.set).toBeLessThan(24_000);
+		expect(l.capped).toBeLessThan(24_000);
+		expect(l.offset).toBeGreaterThan(type === 'interval' ? 43_000 : 23_000);
+		if (type !== 'interval') expect(l.offset).toBeLessThan(24_000);
 	}
 
 	const i = c.interval;
