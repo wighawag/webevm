@@ -18,6 +18,7 @@ import type {
 	LogEntry,
 	NodeHook,
 	RunningNode,
+	SolidityBuild,
 	StartNodeOptions,
 } from '../src/index.js';
 import {startNode} from '../src/index.js';
@@ -482,6 +483,174 @@ test('answers in the order of the requests, as the node alone does', async () =>
 	]);
 	expect([before, between]).toEqual([1, 2]);
 	expect(after).toBeGreaterThanOrEqual(2);
+});
+
+/** A contract of one line, whose code is all `revert` on it. */
+function buildOf(creation: `0x${string}`, content: string): SolidityBuild {
+	const code = (object: string) => ({
+		object,
+		sourceMap: `${content.indexOf('revert')}:8:0:-;;`,
+		variable: [],
+	});
+	const runtime = creation.slice(2 + 20);
+	const contract = {
+		name: 'Refuser',
+		creation: code(creation),
+		deployed: code(`0x${runtime}`),
+		methodIdentifiers: {'no()': 'aabbccdd'},
+		hasReceive: false,
+		hasFallback: false,
+		payable: new Set<string>(),
+		errors: {},
+		compiledWith: 'no-optimizer' as const,
+		source: () => ({path: 'src/Refuser.sol', content}),
+	};
+	return {candidates: () => [contract]};
+}
+
+test('says where in the source a call failed, and why, to the log only', async () => {
+	const content =
+		'contract Refuser {\n  function no() external { revert(); }\n}';
+	let asked = 0;
+	const {node, wallet, deploy, printed, logged} = await start({
+		hooks: [
+			{
+				solidityBuild() {
+					asked++;
+					return buildOf(revertingWithNothing, content);
+				},
+			},
+		],
+	});
+	const to = await deploy(revertingWithNothing);
+	expect(asked).toBe(0);
+	const reply = await fetch(node.url, {
+		method: 'POST',
+		headers: {'content-type': 'application/json'},
+		body: JSON.stringify({
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'eth_call',
+			params: [{to, data: '0xaabbccdd'}, 'latest'],
+		}),
+	});
+	expect(await reply.json()).toEqual({
+		jsonrpc: '2.0',
+		id: 1,
+		error: {code: 3, message: 'execution reverted', data: '0x'},
+	});
+	await wallet.sendTransaction({to, data: '0xaabbccdd', gas: 100_000n});
+	const [, call, mined] = await logged(3);
+	expect(call).toHaveProperty('trace');
+	expect(mined).toHaveProperty('trace');
+	await expect.poll(() => printed.length).toBe(3);
+	const at = '  at Refuser.no (src/Refuser.sol:2:28)';
+	expect(printed[1].split('\n').slice(1)).toEqual([
+		'  execution reverted',
+		'  reason: a revert without a reason',
+		at,
+	]);
+	expect(printed[2].split('\n').slice(4)).toEqual([
+		'  reverted with no data: a revert without a reason',
+		at,
+	]);
+});
+
+test('gives the reason of a mined failure from a run that used the same gas', async () => {
+	const {wallet, deploy, printed} = await start();
+	const to = await deploy(endless);
+	await wallet.sendTransaction({to, gas: 100_000n});
+	await expect.poll(() => printed.length).toBe(2);
+	expect(printed[1]).toContain(
+		`reverted with no data: ${to.toLowerCase()} ran out of gas: it had 79000`,
+	);
+});
+
+test('a transaction short of gas is explained, though it succeeds with a little more', async () => {
+	const {wallet, deploy, printed} = await start();
+	// SSTORE(0, 1): 22,106 gas to run, which a call given all of the limit has
+	const to = await deploy('0x6005600a5f3960055ff360015f5500');
+	await wallet.sendTransaction({to, gas: 30_000n});
+	await expect.poll(() => printed.length).toBe(2);
+	expect(printed[1]).toContain('ran out of gas: it had 9000');
+	// what it pays for its access list, it does not run with
+	await wallet.sendTransaction({
+		to,
+		gas: 40_000n,
+		accessList: Array.from({length: 5}, (_, i) => ({
+			address: `0x${String(i).padStart(40, '1')}` as const,
+			storageKeys: [],
+		})),
+	});
+	await expect.poll(() => printed.length).toBe(3);
+	expect(printed[2]).toContain('ran out of gas: it had 7000');
+});
+
+test('a broken build costs no line of the others', async () => {
+	const content = 'contract Refuser { function no() external { revert(); } }';
+	const {client, deploy, printed} = await start({
+		hooks: [
+			{
+				solidityBuild: () => ({
+					candidates() {
+						throw new Error('broken');
+					},
+				}),
+			},
+			{solidityBuild: () => buildOf(revertingWithNothing, content)},
+		],
+	});
+	const to = await deploy(revertingWithNothing);
+	await expect(client.call({to, data: '0xaabbccdd'})).rejects.toThrow();
+	await expect.poll(() => printed.length).toBe(2);
+	expect(printed[1]).toContain('at Refuser.no (src/Refuser.sol:1:');
+});
+
+test('a hook that gives no build, or a broken one, costs no reason', async () => {
+	const asked = [0, 0];
+	const {client, deploy, printed, entries} = await start({
+		hooks: [
+			{solidityBuild: () => (asked[0]++, {}) as SolidityBuild},
+			{
+				solidityBuild: () => {
+					asked[1]++;
+					return {
+						candidates() {
+							throw new Error('broken');
+						},
+					};
+				},
+			},
+		],
+	});
+	const to = await deploy(endless);
+	for (let i = 0; i < 2; i++)
+		await expect(client.call({to, gas: 50_000n})).rejects.toThrow();
+	await expect.poll(() => printed.length).toBe(3);
+	expect(printed[1]).toContain('ran out of gas');
+	expect(printed[2]).toContain('ran out of gas');
+	expect(asked).toEqual([1, 1]);
+	// a hook may serialize what it is given
+	expect(JSON.parse(JSON.stringify(entries[1]))).not.toHaveProperty('trace');
+});
+
+test('a hook whose build fails is asked no more, and costs no entry', async () => {
+	let asked = 0;
+	const {client, deploy, printed} = await start({
+		hooks: [
+			{
+				solidityBuild() {
+					asked++;
+					throw new Error('no build');
+				},
+			},
+		],
+	});
+	const to = await deploy(reverting);
+	for (let i = 0; i < 2; i++) await expect(client.call({to})).rejects.toThrow();
+	await expect.poll(() => printed.length).toBe(3);
+	expect(printed[2]).toContain('data: 0xdeadbeef');
+	expect(asked).toBe(1);
 });
 
 test('a hook that never answers is dropped, and does not hold a close', async () => {

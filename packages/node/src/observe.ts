@@ -2,6 +2,7 @@
  * observe.ts: turns what goes through a node into log entries.
  */
 import type {SlimNode} from 'webevm';
+import type {FailureTrace} from 'webevm/trace-failures';
 import type {
 	CallRequest,
 	EventLog,
@@ -30,6 +31,8 @@ interface RpcTransaction {
 	input: Hex;
 	value: Hex;
 	gas: Hex;
+	accessList?: {address: Hex; storageKeys: Hex[]}[];
+	authorizationList?: unknown[];
 }
 
 interface RpcReceipt {
@@ -37,6 +40,36 @@ interface RpcReceipt {
 	gasUsed: Hex;
 	contractAddress: Hex | null;
 	logs: EventLog[];
+}
+
+/** What webevm put on the error of a call that failed while running. */
+const traceOf = (thrown: unknown) =>
+	(thrown as {trace?: FailureTrace} | null | undefined)?.trace;
+
+/** Not enumerable: it is long, and has `bigint`s, so a hook that prints or serializes an entry goes on. */
+function withTrace<T extends object>(
+	entry: T,
+	trace: FailureTrace | undefined,
+): T & {trace?: FailureTrace} {
+	return trace ? Object.defineProperty(entry, 'trace', {value: trace}) : entry;
+}
+
+/** What a transaction pays before it runs. A client is refused one whose limit is under it. */
+function intrinsicGasOf(tx: RpcTransaction): bigint {
+	const {to, input, accessList = [], authorizationList = []} = tx;
+	const bytes = input.slice(2).match(/../g) ?? [];
+	const zeros = bytes.filter((b) => b === '00').length;
+	const creation = to ? 0 : 32_000 + 2 * Math.ceil(bytes.length / 32);
+	const keys = accessList.flatMap(({storageKeys}) => storageKeys).length;
+	return BigInt(
+		21_000 +
+			creation +
+			4 * zeros +
+			16 * (bytes.length - zeros) +
+			2_400 * accessList.length +
+			1_900 * keys +
+			25_000 * authorizationList.length,
+	);
 }
 
 export interface Observed {
@@ -112,25 +145,57 @@ export function observe(
 	};
 
 	/** What a mined transaction reverted with: see {@link TransactionEntry.revertData}. */
-	async function revertDataOf(
+	async function runAgain(
 		tx: RpcTransaction,
 		blockHash: Hex,
-	): Promise<Hex | undefined> {
-		const {from, to, input, value, gas} = tx;
+		gas: Hex,
+	): Promise<Pick<TransactionEntry, 'revertData' | 'trace'>> {
+		const {from, to, input, value, accessList, authorizationList} = tx;
 		try {
 			await quietRequest({
 				method: 'eth_call',
 				params: [
-					{from, ...(to ? {to} : {}), data: input, value, gas},
+					{
+						from,
+						...(to ? {to} : {}),
+						data: input,
+						value,
+						gas,
+						...(accessList?.length ? {accessList} : {}),
+						...(authorizationList?.length ? {authorizationList} : {}),
+					},
 					{blockHash},
 				],
 			});
-			return undefined;
+			return {};
 		} catch (error) {
 			const {code, data} = failureOf(error);
 			// 3 is the code of a revert: any other failure says nothing about this one.
-			return code === 3 && typeof data === 'string' ? (data as Hex) : undefined;
+			return code === 3 && typeof data === 'string'
+				? {revertData: data as Hex, trace: traceOf(error)}
+				: {};
 		}
+	}
+
+	/** The same, with what ran if that run is the same failure, which the gas it used tells. */
+	async function failureOfMined(
+		tx: RpcTransaction,
+		blockHash: Hex,
+		gasUsed: Hex,
+	): Promise<Pick<TransactionEntry, 'revertData' | 'trace'>> {
+		const isSame = ({trace}: {trace?: FailureTrace}) =>
+			trace?.gasUsed === BigInt(gasUsed);
+		const first = await runAgain(tx, blockHash, tx.gas);
+		if (isSame(first)) return first;
+		// A call has all of its gas to run with, a transaction what its data leaves.
+		// With more it may fail for another reason, or not at all.
+		const left =
+			BigInt(tx.gas) - (first.trace?.intrinsicGas ?? intrinsicGasOf(tx));
+		if (left > 0n) {
+			const second = await runAgain(tx, blockHash, `0x${left.toString(16)}`);
+			if (isSame(second)) return second;
+		}
+		return first.revertData === undefined ? {} : {revertData: first.revertData};
 	}
 
 	async function transactionEntry(
@@ -144,10 +209,10 @@ export function observe(
 		})) as RpcReceipt | null;
 		if (!receipt) return undefined;
 		const reverted = receipt.status !== '0x1';
-		const revertData = reverted
-			? await revertDataOf(tx, block.hash)
-			: undefined;
-		return {
+		const {revertData, trace} = reverted
+			? await failureOfMined(tx, block.hash, receipt.gasUsed)
+			: {};
+		const entry: TransactionEntry = {
 			kind: 'transaction',
 			hash: tx.hash,
 			blockNumber: Number(block.number),
@@ -167,6 +232,7 @@ export function observe(
 			})),
 			consoleLogs,
 		};
+		return withTrace(entry, trace);
 	}
 
 	async function blockEntries(
@@ -213,22 +279,17 @@ export function observe(
 		} else if (SENDS.has(method)) {
 			const call = typeof params?.[0] === 'object' ? callOf(params) : undefined;
 			report(async () => [
-				{
-					kind: 'refused',
-					method,
-					...(call ? {call} : {}),
-					error,
-				},
+				withTrace(
+					{kind: 'refused', method, ...(call ? {call} : {}), error},
+					traceOf(thrown),
+				),
 			]);
 		} else if (READS.has(method)) {
 			report(async () => [
-				{
-					kind: 'call',
-					method,
-					call: callOf(params),
-					error,
-					consoleLogs: [],
-				},
+				withTrace(
+					{kind: 'call', method, call: callOf(params), error, consoleLogs: []},
+					traceOf(thrown),
+				),
 			]);
 		}
 	}
@@ -240,13 +301,16 @@ export function observe(
 				const {result, thrown, logs} = await callAlone(request);
 				if (thrown || logs.length > 0)
 					report(async () => [
-						{
-							kind: 'call',
-							method,
-							call: callOf(params),
-							...(thrown ? {error: failureOf(thrown.error)} : {}),
-							consoleLogs: logs,
-						},
+						withTrace(
+							{
+								kind: 'call',
+								method,
+								call: callOf(params),
+								...(thrown ? {error: failureOf(thrown.error)} : {}),
+								consoleLogs: logs,
+							},
+							traceOf(thrown?.error),
+						),
 					]);
 				if (thrown) throw thrown.error;
 				return result;

@@ -4,12 +4,14 @@
 import {randomInt} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import type {KnownContract} from '@rocketh/core';
+import type {ContractDecoder, KnownContract} from '@rocketh/core';
+import type {SolidityBuild} from '@rocketh/core/solidity-trace';
 import {createDevNode, DEFAULT_MNEMONIC} from '@webevm/devnode';
 import {RpcError} from 'webevm';
 import {consoleLog} from 'webevm/console-log';
 import {createEvm2Engine} from 'webevm/evm2';
-import {formatEntry} from './entries.js';
+import {traceFailures} from 'webevm/trace-failures';
+import {formatEntry, type Explanation, type LogEntry} from './entries.js';
 import type {HookSource, NodeHook} from './hooks.js';
 import {decoderFor} from './names.js';
 import {observe} from './observe.js';
@@ -180,6 +182,7 @@ export async function startNode(
 		accounts: {mnemonic, count},
 		impersonation: true,
 		consoleLog: consoleLog({onLog: () => {}}),
+		traceFailures: traceFailures(),
 		stateHistory: {blocks: STATE_HISTORY_BLOCKS},
 		genesisTimestamp: uniqueGenesisTimestamp(),
 	});
@@ -237,6 +240,80 @@ export async function startNode(
 		}
 		return contracts;
 	}
+	const buildless = new Set<NodeHook>();
+	/** Several builds as one: a contract is looked for in each. */
+	async function solidityBuild(): Promise<SolidityBuild | undefined> {
+		const builds: {hook: NodeHook; build: SolidityBuild}[] = [];
+		for (const hook of [...hooks])
+			if (hook.solidityBuild && !buildless.has(hook)) {
+				let answered = false;
+				const build = await ask(hook, async (h) => {
+					const given = await h.solidityBuild!();
+					answered = true;
+					return given;
+				});
+				if (!answered) buildless.add(hook);
+				else if (typeof build?.candidates === 'function')
+					builds.push({hook, build});
+				else if (build) {
+					buildless.add(hook);
+					console.error(
+						'webevm-node: a hook gave no Solidity build, and is no longer asked for it',
+					);
+				}
+			}
+		if (builds.length === 0) return undefined;
+		return {
+			*candidates(kind, length) {
+				for (const {hook, build} of builds) {
+					if (buildless.has(hook)) continue;
+					try {
+						yield* build.candidates(kind, length);
+					} catch (error) {
+						buildless.add(hook);
+						console.error('webevm-node: a hook failed:', error);
+					}
+				}
+			},
+		};
+	}
+	/** Why and where an entry failed. It says less, or nothing, rather than stop the log. */
+	async function explain(
+		entry: LogEntry,
+		decoder: ContractDecoder,
+	): Promise<Explanation | undefined> {
+		if (entry.kind === 'unsupported' || !entry.trace) return undefined;
+		try {
+			const {explainFailure, formatPlaces} =
+				await import('@rocketh/core/solidity-trace');
+			const {trace} = entry;
+			const explainWith = (build: SolidityBuild | undefined) =>
+				explainFailure(trace, {
+					...(build ? {build} : {}),
+					nameOf: (address) => decoder.nameOf(address),
+				});
+			const build = await solidityBuild();
+			let failure: ReturnType<typeof explainWith>;
+			try {
+				failure = explainWith(build);
+			} catch (error) {
+				if (!build) throw error;
+				failure = explainWith(undefined);
+			}
+			if (!failure) return undefined;
+			const {reason, places} = failure;
+			// The contract that was called is in the entry already.
+			const isKnown = places.length > 1 || places[0]?.file !== undefined;
+			return {
+				...(reason ? {reason} : {}),
+				places: isKnown ? formatPlaces(places) : [],
+			};
+		} catch (error) {
+			if (!closed)
+				console.error('webevm-node: a failure could not be explained:', error);
+			return undefined;
+		}
+	}
 	const lastDecoder = {};
 	const observed = observe(node, answer, async (entry, madeAt) => {
 		if (closed) return;
@@ -249,7 +326,9 @@ export async function startNode(
 			lastDecoder,
 		);
 		if (closed) return;
-		const {title, lines} = formatEntry(entry, decoder);
+		const explained = await explain(entry, decoder);
+		if (closed) return;
+		const {title, lines} = formatEntry(entry, decoder, explained);
 		const all = [...lines];
 		for (const hook of [...hooks])
 			if (hook.onEntry && !closed)

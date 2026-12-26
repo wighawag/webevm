@@ -87,6 +87,26 @@ An error is looked for in the contract that was called, then in every known one,
 
 For a mined transaction that failed, the node finds the revert data by running it again on the block that mined it.
 
+### Why and where a call failed
+
+A failure that comes with no data gets the reason, when what ran shows it: a function that does not exist, an address without code, value sent to a function that takes none, no gas left. One that went through several contracts shows them, innermost first, by name with `--deployments`.
+
+In a project compiled with [forge](https://getfoundry.sh), with [`@rocketh/forge`](https://rocketh.dev) installed, the log also has the Solidity lines. Run it in the folder of `foundry.toml`:
+
+```sh
+webevm-node --hook @rocketh/forge/webevm-node
+```
+
+```text
+FAILED eth_call to 0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0 (function 0x01ec445f)
+  reverted with Error("Vault: too much")
+  at Vault._check (src/Vault.sol:63:9)
+  at Vault.take (src/Vault.sol:58:9)
+  at Game.nestedRequire (src/Game.sol:147:9)
+```
+
+It reads `out/` again after each `forge build`. The names of internal functions need `ast = true` in `foundry.toml`. With the optimizer or `via_ir`, a line that is not certain says `approximately`, and some have none. The clients of the node are answered as before.
+
 ## Hooks
 
 A hook sees each entry of the log as data, and may return lines to print under it. It may also give the contracts it knows, for the node to name them as above:
@@ -109,9 +129,9 @@ export default ({chainId, request}) => ({
 webevm-node --hook ./my-hook.mjs
 ```
 
-The module exports by default an object with `onEntry`, `contracts` or both, or a function that returns one. `contracts` is asked for each entry, so it should answer fast and give the same array until something changes. That function is given the `chainId` and a `request` to ask the node with, and what it reads through it is not logged. A transaction it sends is, so a hook that answers each transaction with another never ends. `--hook` takes a path, or the name of a package installed in the folder the command runs in. `entry.kind` is `transaction`, `call`, `refused` or `unsupported`, and the package exports the types (`NodeHook`, `LogEntry`).
+The module exports by default an object with at least one of `onEntry`, `contracts` and `solidityBuild`, or a function that returns one. `contracts` is asked for each entry, so it should answer fast and give the same array until something changes. That function is given the `chainId` and a `request` to ask the node with, and what it reads through it is not logged. A transaction it sends is, so a hook that answers each transaction with another never ends. `--hook` takes a path, or the name of a package installed in the folder the command runs in. `solidityBuild` gives what the contracts were compiled from (a `SolidityBuild` of `@rocketh/core/solidity-trace`), and is asked for each entry that failed. `entry.kind` is `transaction`, `call`, `refused` or `unsupported`, and the package exports the types (`NodeHook`, `LogEntry`).
 
-A hook may be asynchronous. The next entry waits for it, the clients of the node do not. A hook that throws is reported, and changes nothing else; one whose `contracts` throws is not asked for them again. A contract with no address or no ABI yet is left out. One that takes more than 5 seconds is reported and no longer called. Its lines are plain text: colour codes are printed as they are written.
+A hook may be asynchronous. The next entry waits for it, the clients of the node do not. A hook that throws is reported, and changes nothing else; one whose `contracts` or `solidityBuild` throws is not asked for it again. A contract with no address or no ABI yet is left out. One that takes more than 5 seconds is reported and no longer called. Its lines are plain text: colour codes are printed as they are written.
 
 ## What it answers
 
