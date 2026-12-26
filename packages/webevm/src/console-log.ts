@@ -90,7 +90,7 @@ export interface ConsoleLogOptions {
 	 * `source: 'eth_fillTransaction'`, before the estimate is returned or its
 	 * error thrown (so a reverting estimation still prints what it logged). Never
 	 * every execution: viem estimates before nearly every send, and the search
-	 * re-executes the request up to about twenty times. An estimation refused
+	 * re-executes the request up to about thirty times. An estimation refused
 	 * before anything executes (the allowance cannot pay the intrinsic gas)
 	 * delivers nothing. Any other value is refused. See ADR 0018.
 	 */

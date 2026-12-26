@@ -166,9 +166,9 @@ const EMPTY_LOGS_BLOOM = '0x' + '00'.repeat(256);
 const DEFAULT_READ_BUDGET = 30_000_000n;
 
 /**
- * HOW MANY EXECUTIONS `eth_estimateGas`'s SEARCH MAY SPEND, after those it
- * always spends (the run at the upper bound, the one that confirms the measured
- * consumption, and the one in a later block).
+ * HOW MANY EXECUTIONS `eth_estimateGas`'s SEARCH MAY SPEND, after the run at the
+ * upper bound and the one that confirms the measured consumption. A later block adds
+ * one run, and a second search with its own budget when the limit must be raised.
  *
  * The bound is not a safety net for a search that might not terminate — the
  * search below bisects a bigint window and always does — it is a COST CEILING.
@@ -3843,7 +3843,7 @@ export async function createNodeWithInternals(
 		//
 		// CONSOLE LOGGING RECORDS THIS EXECUTION AND NO OTHER, and only when
 		// `consoleLog({estimateGas: 'first'})` asked (ADR 0018): the search
-		// re-executes the request up to about twenty times, and viem estimates
+		// re-executes the request up to about thirty times, and viem estimates
 		// before nearly every send. Its entries are delivered here, once the engine
 		// has returned and BEFORE either refusal below is thrown, so a reverting
 		// estimation still prints what it logged, as a reverting `eth_call` does.
