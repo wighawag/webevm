@@ -55,6 +55,8 @@ export interface WireRpcError {
 	message: string;
 	data: unknown;
 	stack?: string;
+	/** On a node created with `traceFailures`. */
+	trace?: RpcError['trace'];
 }
 
 /**
@@ -93,6 +95,7 @@ function toWire(e: unknown): unknown {
 		data: e.data,
 	};
 	if (typeof e.stack === 'string') wire.stack = e.stack;
+	if (e.trace !== undefined) wire.trace = e.trace;
 	return wire;
 }
 
@@ -103,6 +106,11 @@ function fromWire(e: unknown): unknown {
 	// The worker's stack, as comlink keeps it for a plain Error: it is where the
 	// error was raised, which is what a reader of the stack wants.
 	if (typeof e.stack === 'string') error.stack = e.stack;
+	if (e.trace !== undefined)
+		Object.defineProperty(error, 'trace', {
+			value: e.trace,
+			configurable: true,
+		});
 	return error;
 }
 

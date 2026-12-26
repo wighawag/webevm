@@ -44,6 +44,10 @@
 			"types": "./dist/console-log.d.ts",
 			"default": "./dist/console-log.js"
 		},
+		"./trace-failures": {
+			"types": "./dist/trace-failures.d.ts",
+			"default": "./dist/trace-failures.js"
+		},
 		"./worker-entry": {
 			"types": "./dist/worker-entry.d.ts",
 			"default": "./dist/worker-entry.js"

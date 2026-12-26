@@ -862,6 +862,45 @@ What a consumer can rely on:
 
 **Workers.** In a Worker, console logging is enabled in the worker module with `exposeNode({createConsoleLog: () => consoleLog()})`, and the main thread subscribes with `onConsoleLog` on the `createWorkerNode()` node; `createWorkerNode({consoleLog})` is refused. See [A Worker that builds its own engine](#a-worker-that-builds-its-own-engine).
 
+## What ran when a call failed (`traceFailures`)
+
+Opt in with `traceFailures`, from the `webevm/trace-failures` subpath, and an `eth_call`, an `eth_estimateGas` or an `eth_fillTransaction` that fails says what ran:
+
+```ts
+import {createNode, RpcError} from 'webevm';
+import {createEvm2Engine} from 'webevm/evm2';
+import {traceFailures} from 'webevm/trace-failures';
+
+const node = await createNode({
+  engine: await createEvm2Engine({wasm}), // it takes evm2: see below
+  traceFailures: traceFailures(),
+});
+try {
+  await node.request({method: 'eth_call', params: [{to, data}, 'latest']});
+} catch (e) {
+  if (e instanceof RpcError && e.trace) {
+    for (const f of e.trace.frames) {
+      f.kind; // 'CALL', 'STATICCALL', 'CREATE'...
+      f.depth; // 0 for the request itself; a frame's parent is the closest one before it with a smaller depth
+      f.failure; // 'revert', 'out-of-gas', 'invalid-jump'...; absent when the frame succeeded
+      e.trace.codes[f.codeAddress]; // the code of a contract that failed
+      f.lastPc; // where it ended
+      f.jumps; // the jumps that led there
+    }
+  }
+}
+```
+
+With the compiler's source maps, that is enough to name the Solidity lines. The node itself knows no source and no ABI. [rocketh](https://rocketh.dev) does it for its tests.
+
+- **The error is the same.** Its code, message and data do not change, and `trace` is not enumerable, so printing or comparing the error shows what it did before. It is not JSON-RPC data: a server or a port does not pass it on. A Worker does (`exposeNode({createEngine: () => createEvm2Engine({wasm}), createNode: (options) => createNode({...options, traceFailures: traceFailures()})})`).
+- **A call that succeeds costs nothing.** One that fails is run a second time, with recording on, in the same block and on the same state. Nothing of that second run can be seen: no state, no clock, no `console.log`. It is slower: a call that burns 16.7 million gas in a tight loop takes 65 ms instead of 26.
+- **No trace rather than a wrong one.** There is none when the second run did not end as the first, when nothing ran (an unknown block, a value the sender does not have), or when the recording itself failed.
+- **It is bounded**, and cannot harm the node: it runs on an EVM instance of its own. `jumpsDropped`, `dataDropped` and `framesDropped` say what was too much to keep.
+- **To explain a mined transaction**, replay it with `eth_call` on the block before, with its gas limit less `trace.intrinsicGas`. If `trace.gasUsed` is then not the receipt's `gasUsed`, do not trust it: the replay may have run differently.
+
+It takes `webevm/evm2`, with evm2-wasm 0.2.0 or later. A node on another engine is refused when it is created. See [ADR 0023](docs/adr/0023-a-failed-read-is-run-again-to-say-what-ran.md).
+
 ## On comprehensive EVM test fixtures (`ethereum/tests`)
 
 `GeneralStateTests` / `execution-spec-tests` verify a tx by comparing the

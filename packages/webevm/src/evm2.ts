@@ -69,5 +69,6 @@ export async function createEvm2Engine(
 		entry: 'webevm/evm2',
 		name: 'evm2',
 		recordsCallsSince: '0.1.0',
+		recordsFramesSince: '0.2.0',
 	});
 }

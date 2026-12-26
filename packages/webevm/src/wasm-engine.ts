@@ -67,6 +67,7 @@ import type {
 import type {
 	Engine,
 	EngineContext,
+	FrameRecording,
 	ReadCallRequest,
 	ReadCallResult,
 	TransactionRequest,
@@ -83,6 +84,8 @@ export interface WasmEngineIdentity {
 	readonly name: string;
 	/** The first release of the `id` package whose artifact records calls. */
 	readonly recordsCallsSince: string;
+	/** The same for frames. Absent when no release does. */
+	readonly recordsFramesSince?: string;
 }
 
 /**
@@ -230,6 +233,22 @@ function wasmRecordsCalls(
 	};
 }
 
+/** The outcome format that carries frames (`recordFrames` in, `recordedFrames` out). */
+const FRAME_RECORDING_OUTCOME_FORMAT = 6;
+
+/** Why this engine records no frames, or `undefined`: decided as {@link wasmRecordsCalls} is. */
+function cannotRecordFrames(
+	outcomeFormat: number,
+	{id, name, recordsFramesSince}: WasmEngineIdentity,
+): string | undefined {
+	if (recordsFramesSince === undefined) return `${name} does not record frames`;
+	if (outcomeFormat >= FRAME_RECORDING_OUTCOME_FORMAT) return undefined;
+	return (
+		`recording frames needs ${id} outcome format ${FRAME_RECORDING_OUTCOME_FORMAT} ` +
+		`(${id} ${recordsFramesSince} or later); this engine's artifact has outcome format ${outcomeFormat}`
+	);
+}
+
 /**
  * The {@link Engine} over a loaded wasm EVM, serving BOTH halves of the seam:
  * `call` for the node's reads and `transact` for the transactions it mines and
@@ -256,12 +275,46 @@ export function createWasmEngine(
 	// request fields COMMON to `revm.call` and `revm.create`.)
 	let nodeCommon: Common | undefined;
 
-	return {
+	const noFrames = cannotRecordFrames(evm.outcomeFormatVersion, identity);
+	type Recorded = Pick<Outcome, 'recordedFrames' | 'recordedFramesDropped'>;
+	// ANOTHER INSTANCE, over the same store, because recording can exhaust the one it
+	// runs on: it needs more of the JavaScript stack per nested call, and an
+	// instance that runs out of it can never be used again. This one is made at
+	// the first failure and thrown away when it breaks; the node's own is not
+	// touched.
+	let recorder: Evm | undefined;
+	const recordsFrames: FrameRecording =
+		noFrames !== undefined
+			? {unavailable: noFrames}
+			: {
+					async call(request) {
+						const recorded: Recorded = {};
+						try {
+							const result = await engine.call(request, recorded);
+							return {
+								result,
+								frames: recorded.recordedFrames ?? [],
+								framesDropped: recorded.recordedFramesDropped ?? 0,
+							};
+						} catch (e) {
+							recorder = undefined;
+							throw e;
+						}
+					},
+				};
+
+	const engine: Engine & {
+		call(
+			request: ReadCallRequest,
+			recorded?: Recorded,
+		): Promise<ReadCallResult>;
+	} = {
 		id: identity.id,
 
 		// CALL RECORDING, declared from the artifact's outcome format (or refused
 		// with the reason why), see {@link wasmRecordsCalls}.
 		recordsCalls: wasmRecordsCalls(evm.outcomeFormatVersion, identity),
+		recordsFrames,
 
 		connect(context: EngineContext): void {
 			// A HARDFORK THIS ENGINE CANNOT COST, refused out loud and at construction:
@@ -308,7 +361,11 @@ export function createWasmEngine(
 			);
 		},
 
-		async call(request: ReadCallRequest): Promise<ReadCallResult> {
+		async call(
+			request: ReadCallRequest,
+			// Not the seam's: `recordsFrames` passes it, to have the frames put in it.
+			recorded?: Recorded,
+		): Promise<ReadCallResult> {
 			// Same shape as the store's own unbound guard (./revm-state-store.ts): an
 			// engine used without a node has no fork to cost against, and guessing one
 			// would answer with an estimate computed under rules the caller never chose.
@@ -433,6 +490,7 @@ export function createWasmEngine(
 				// input of every frame running this address's code, and changes
 				// nothing about the execution. Allowed with `returnState: false`.
 				...recordCallsToOf(request.recordCallsTo),
+				...(recorded && {recordFrames: true}),
 			};
 
 			// A CREATE-shaped read (`eth_estimateGas` for a deployment) has to go
@@ -443,9 +501,11 @@ export function createWasmEngine(
 			// defaults BOTH the other way (it is a transaction entry point), which is
 			// the mirror image of `transact` below, where both defaults are what a
 			// transaction wants and passing either would be a value a refactor can flip.
+			const on = recorded ? (recorder ??= evm.sibling()) : evm;
 			const outcome = isCreate
-				? evm.create({...common, commit: false, checkNonce: false})
-				: evm.call({...common, to: request.to!.bytes});
+				? on.create({...common, commit: false, checkNonce: false})
+				: on.call({...common, to: request.to!.bytes});
+			if (recorded) Object.assign(recorded, outcome);
 
 			// A REJECTION IS NOT A REVERT, and the difference decides what this read
 			// hands back. revm reports a transaction it refused BEFORE execution as
@@ -694,6 +754,7 @@ export function createWasmEngine(
 			return evm.recoverSigner({hash, v: recoveryId, r, s});
 		},
 	};
+	return engine;
 }
 
 /**
