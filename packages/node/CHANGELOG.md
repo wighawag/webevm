@@ -1,5 +1,12 @@
 # @webevm/node
 
+## 0.5.1
+
+### Patch Changes
+
+- Updated dependencies [1e60c27]
+  - webevm@0.18.0
+
 ## 0.5.0
 
 ### Minor Changes
