@@ -1,5 +1,18 @@
 # @webevm/node
 
+## 0.5.0
+
+### Minor Changes
+
+- 15b963a: Gas estimates are measured in the next block, and allow for its time to be a second later or the one the `--block-time` timer sets, so a contract whose cost follows the clock rarely runs out of gas any more. One sent later than that can still need more. Also, `eth_getTransactionByHash` gives a transaction's signature, lists and `gasPrice`, which ethers needs (webevm 0.17).
+
+### Patch Changes
+
+- 8fd9ebd: `webevm-node` says how long each answer is (`Content-Length`) instead of sending it in chunks, so clients that do not read chunks can use it. SolDB, the debugger Foundry has since 1.9, is one.
+- Updated dependencies [15b963a]
+- Updated dependencies [15b963a]
+  - webevm@0.17.0
+
 ## 0.4.0
 
 ### Minor Changes
