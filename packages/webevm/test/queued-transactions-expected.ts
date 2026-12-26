@@ -29,6 +29,22 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 	expect(interval.status).toBe('0x1');
 	expect(interval.afterwards).toBeLessThanOrEqual(interval.default);
 
+	for (const type of ['auto', 'manual', 'interval']) {
+		const n = c.nextBlock[type];
+		expect(n.times, type).toEqual({
+			plain: 1_700_000_100,
+			moved: 1_700_000_107,
+		});
+		expect(n.next).toEqual(Array(3).fill([1_800_000_001, 2]));
+		expect(n.same).toBe(true);
+		// The head, for who names it, and for every call.
+		expect(n.head).toEqual(Array(4).fill([1_700_000_100, 1]));
+		expect(n.clock).toEqual({default: 43_111, latest: 23_312});
+		expect(n.untouched).toBe(true);
+		expect(n.mined).toBe(true);
+		expect(n.status).toBe('0x1');
+	}
+
 	const i = c.interval;
 	expect(i.one).toEqual({waiting: null, second: 1, first: 1, other: 1});
 	expect(i.stillWaiting).toBe(null);

@@ -52,7 +52,12 @@ import {
 } from './storage-keys.js';
 import {Common, Mainnet, Hardfork} from '@ethereumjs/common';
 import {createBlock, type Block} from '@ethereumjs/block';
-import {createTxFromRLP, createTx, type TypedTransaction} from '@ethereumjs/tx';
+import {
+	createTxFromRLP,
+	createTx,
+	type AccessListBytes,
+	type TypedTransaction,
+} from '@ethereumjs/tx';
 import {
 	createAddressFromString,
 	createAccountFromRLP,
@@ -67,6 +72,7 @@ import {
 	concatBytes,
 	equalsBytes,
 	eoaCode7702RecoverAuthority,
+	type EOACode7702AuthorizationListBytes,
 } from '@ethereumjs/util';
 
 // `@ethereumjs/util`'s hexToBytes is typed to require a `0x${string}` literal.
@@ -2009,16 +2015,15 @@ export async function createNodeWithInternals(
 
 	/**
 	 * Run `read` on the state the queued transactions will leave, and on the block they
-	 * will be in, then put everything back. A transaction sent now is mined after them,
-	 * so a gas limit measured without them can be too low for it. With nothing queued it
-	 * is the head's state and block.
+	 * will be in, then put everything back. A transaction sent now is mined after them
+	 * and in that block, so a gas limit measured without them, or at the time and number
+	 * of the head, can be too low for it. The time is the one a block mined now would
+	 * have: under interval mining the block comes later, as on anvil and Hardhat.
 	 */
 	async function afterQueued<T>(
 		read: (block: Block) => Promise<T>,
 	): Promise<T> {
-		if (pending.length === 0)
-			return read(blockOf(blockStore.get(latestNumber)!));
-		return rehearse(pending, read);
+		return pending.length === 0 ? read(nextBlock()) : rehearse(pending, read);
 	}
 
 	/**
@@ -2695,8 +2700,8 @@ export async function createNodeWithInternals(
 	 *    the HEAD block. Pinning to the block you just read is the common case and it
 	 *    is almost always the head, so it must keep working. (`pending` is the head
 	 *    because in `manual`/`interval` mining the queued transactions have not
-	 *    executed yet; the exceptions are the estimates, which run them first
-	 *    (`afterQueued`), and `eth_getTransactionCount`, which adds the sender's queued
+	 *    executed yet; the exceptions are the estimates, which run them first and
+	 *    are measured in the next block (`afterQueued`), and `eth_getTransactionCount`, which adds the sender's queued
 	 *    transactions so that two sends before a mine get two nonces. `safe` and
 	 *    `finalized` are the head because a local chain has no reorgs.) `earliest`
 	 *    is served while block 0 is the head or in the window.
@@ -2980,14 +2985,60 @@ export async function createNodeWithInternals(
 			to: t.to,
 			value: t.value,
 			gas: t.gas,
-			gasPrice: t.gasPrice,
+			// What it pays, once mined, and until then the most it may pay, as geth says it.
+			gasPrice:
+				t.gasPrice ??
+				(t.blockHash === undefined
+					? t.maxFeePerGas
+					: receipts.get(t.hash)!.effectiveGasPrice),
 			...(t.maxFeePerGas == null ? {} : {maxFeePerGas: t.maxFeePerGas}),
 			...(t.maxPriorityFeePerGas == null
 				? {}
 				: {maxPriorityFeePerGas: t.maxPriorityFeePerGas}),
 			input: t.input,
 			type: numHex(t.type),
+			...signedFields(createTxFromRLP(hexToBytes(t.raw), {common})),
+		};
+	}
+
+	/**
+	 * What only the signed bytes say. Every record has them, those of the first webevm
+	 * included, so a chain saved before this reports the same as one made now. For an
+	 * impersonated sender it is the signature the higher layer made up (ADR 0002).
+	 */
+	function signedFields(tx: TypedTransaction) {
+		const signature = {
+			v: numHex(tx.v!),
+			r: numHex(tx.r!),
+			s: numHex(tx.s!),
+		};
+		if (tx.type === 0)
+			// Before EIP-155 (`v` 27 or 28) no chain is signed for, so none is named.
+			return {...(tx.v! > 28n && {chainId: numHex(chainId)}), ...signature};
+		const {accessList, authorizationList} = tx as {
+			accessList: AccessListBytes;
+			authorizationList?: EOACode7702AuthorizationListBytes;
+		};
+		return {
 			chainId: numHex(chainId),
+			accessList: accessList.map(([address, storageKeys]) => ({
+				address: hex(address),
+				storageKeys: storageKeys.map(hex),
+			})),
+			...(authorizationList && {
+				authorizationList: authorizationList.map(
+					([chain, address, nonce, yParity, r, s]) => ({
+						chainId: numHex(bytesToBigInt(chain)),
+						address: hex(address),
+						nonce: numHex(bytesToBigInt(nonce)),
+						yParity: numHex(bytesToBigInt(yParity)),
+						r: numHex(bytesToBigInt(r)),
+						s: numHex(bytesToBigInt(s)),
+					}),
+				),
+			}),
+			...signature,
+			yParity: signature.v,
 		};
 	}
 
@@ -3958,8 +4009,8 @@ export async function createNodeWithInternals(
 							estimateGas(params[0] ?? {}, block, 'eth_estimateGas'),
 						),
 					);
-				// By default, and at `pending`, after the queued transactions, as anvil and
-				// Hardhat do. `latest`, a number or a hash is the state of that block.
+				// By default, and at `pending`, after the queued transactions and in the next
+				// block, as anvil and Hardhat do. `latest`, a number or a hash is the state of that block.
 				const queued = params[1] == null || params[1] === 'pending';
 				return numHex(
 					await pureRead(() =>

@@ -132,6 +132,9 @@
  *   - 'queued-transactions': what waits for the next block: estimates count it,
  *                            and one that cannot run costs the others nothing.
  *                            ENGINE-PARAMETERISED (revm through ./cut-revm.ts)
+ *   - 'transaction-fields': a transaction's signature, lists and price in the node's
+ *                            answers. ENGINE-PARAMETERISED (revm through
+ *                            ./cut-revm.ts)
  *   - 'state-cheat-aliases': the state cheats under Hardhat's and anvil's names
  *                            (`hardhat_setBalance`, `anvil_setStorageAt`, ...)
  *                            have the `evm_*` cheat's effect, and viem's test
@@ -211,6 +214,7 @@ import {runLogBlockTimestampChecks} from './log-block-timestamp.js';
 import {runHardforkChecks, runHardforkConstructionChecks} from './hardforks.js';
 import {runBlockClockChecks} from './block-clock.js';
 import {runQueuedTransactionChecks} from './queued-transactions.js';
+import {runTransactionFieldChecks} from './transaction-fields.js';
 import {runStateCheatAliasChecks} from './state-cheat-aliases.js';
 import {runSnapshotChecks} from './snapshots.js';
 import {runSnapshotCost} from './snapshot-cost.js';
@@ -767,6 +771,16 @@ const cut: CodeUnderTest = {
 		if (ctx.params.mode === 'queued-transactions') {
 			try {
 				results.queuedTransactions = await runQueuedTransactionChecks();
+			} catch (e) {
+				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));
+			}
+			return {results, timings, errors, env: captureEnv()};
+		}
+
+		// transaction-fields: what the node says of a transaction.
+		if (ctx.params.mode === 'transaction-fields') {
+			try {
+				results.transactionFields = await runTransactionFieldChecks();
 			} catch (e) {
 				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));
 			}
