@@ -243,7 +243,7 @@ function assertMore(m: Record<string, any>) {
 
 	// Each failure that leaves a change no record describes compacts instead.
 	const f = m.failurePaths;
-	expect(f.batch.error).toMatch(/nonce too low/);
+	expect(f.batch.error).toMatch(/nonce too high/);
 	// (the parser's own words differ by browser)
 	expect(f.setAccountHalf.error).not.toBe('DID NOT FAIL');
 	expect(f.setAccountHalf.balance).toBe('0x55');

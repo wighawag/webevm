@@ -384,8 +384,8 @@ export interface ReadCallResult {
  * an engine reads off {@link tx}, and that is the whole reason this field exists.
  *
  * WHAT IS DELIBERATELY ABSENT: any switch that relaxes this transaction's
- * VALIDITY. The read path's simulation switches (base fee, block gas limit,
- * EIP-3607 — see the `call` side of `src/wasm-engine.ts`) have no counterpart here, and
+ * VALIDITY, but one ({@link allowContractSender}). The read path's simulation
+ * switches (base fee, block gas limit: see the `call` side of `src/wasm-engine.ts`) have no counterpart here, and
  * `@ethereumjs/vm`'s own `skipHardForkValidation` stays INSIDE the default engine
  * where it means something (see `src/engine.ts`). Its `skipBlockGasLimitValidation`
  * is not here either, and it is no longer there: it relaxed a rule only ONE engine
@@ -438,9 +438,18 @@ export interface TransactionRequest {
 	 * OBSERVE every call frame into this address, exactly as on a read: see
 	 * {@link ReadCallRequest.recordCallsTo}. It changes nothing about the
 	 * transaction's VALIDITY or its execution, which is why it is admissible on a
-	 * request that admits no relaxation (above).
+	 * request that admits no relaxation (above) but the next one.
 	 */
 	readonly recordCallsTo?: Address;
+	/**
+	 * THE ONE RELAXATION: the sender may hold code, which EIP-3607 forbids. The node
+	 * sets it only for a sender that holds code and did not sign the transaction, that is
+	 * an impersonated one (ADR 0002), which no real chain has. The code stays in place,
+	 * so a callback into the sender runs it. An engine that ignores this refuses the
+	 * transaction of a contract, and nothing runs (EIP-3607 allows a delegated account
+	 * anyway).
+	 */
+	readonly allowContractSender?: true;
 }
 
 /**
@@ -560,7 +569,8 @@ export interface EngineContext {
  * ONE INTERFACE, NOT TWO, and neither operation is a capability an engine may
  * decline. What differs between them is a transaction's VALIDITY rules, not their
  * engine-ness: a read RELAXES them (base fee, block gas limit, EIP-3607) and
- * cannot commit, a transaction relaxes nothing and commits. That asymmetry belongs
+ * cannot commit, a transaction commits and relaxes nothing (but for an impersonated
+ * sender that holds code, {@link TransactionRequest.allowContractSender}). That asymmetry belongs
  * to the operations, and stating it in one place where both are visible beats
  * splitting it across two interfaces that could be pointed at two different EVMs
  * (two identifiers that can disagree, for no gain).

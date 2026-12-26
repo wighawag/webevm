@@ -1,6 +1,15 @@
 /** The assertions on helpers/queued-transactions.ts, the same for every engine. */
 import {expect} from '@playwright/test';
 
+/** What the contract's transactions cost and leave: one answer for all engines. */
+const CONTRACT_SENDER = {
+	gasUsed: [21000, 65326, 53274, 58036, 26010, 21004, 21000],
+	cancun: '0xac88c81bf9025cd8f46e268fbfada69a72976307a7f081b9d146c6314fe5b633',
+	osaka: '0xac88c81bf9025cd8f46e268fbfada69a72976307a7f081b9d146c6314fe5b633',
+	coinbase:
+		'0x30dcf890f65735f3e4ea4be9becc06e6aaf05255f6097ab19c43078b07dd9edf',
+};
+
 export function assertQueuedTransactions(c: Record<string, any>) {
 	const {manual, interval} = c.estimate;
 	for (const e of [manual, interval]) {
@@ -28,7 +37,7 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 	expect(i.fine).toBe(4);
 	expect(i.sink).toBe(6);
 	expect(i.warnings).toHaveLength(2);
-	expect(i.warnings[0]).toContain(i.twin);
+	expect(i.warnings[0]).toContain(i.late);
 	expect(i.warnings[0]).toContain('nonce too low');
 	expect(i.warnings[1]).toContain(i.poor);
 	expect(i.warnings[1]).toContain('insufficient funds');
@@ -72,6 +81,80 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 	expect(a.tooEarly.message).toContain('insufficient funds');
 	expect(a.ahead).toBe(5);
 
+	for (const type of ['interval', 'manual']) {
+		const w = c.waiting[type];
+		const {three, price, gap, final} = w.hashes;
+		const nowhere = {
+			blockHash: null,
+			blockNumber: null,
+			transactionIndex: null,
+		};
+		expect(w.waiting.first).toMatchObject({
+			...nowhere,
+			hash: three[0],
+			from: w.senders.A.toLowerCase(),
+			nonce: '0x0',
+			value: '0x1',
+			type: '0x2',
+			maxPriorityFeePerGas: '0xf',
+		});
+		expect(w.waiting.legacy).toMatchObject({
+			...nowhere,
+			hash: price,
+			from: w.senders.B.toLowerCase(),
+			type: '0x0',
+		});
+		expect(w.waiting.legacy).not.toHaveProperty('maxFeePerGas');
+		expect(w.waiting.gap).toMatchObject({...nowhere, hash: gap, nonce: '0x4'});
+		expect(w.waiting.receipt).toBe(null);
+		expect(w.waiting.upper).toBe(three[0]);
+		// One nonce each, whatever replaces it.
+		expect(w.counts).toEqual(['0x3', '0x3']);
+		const {unaffordable, ...underpriced} = w.refused;
+		for (const [name, refusal] of Object.entries<any>(underpriced)) {
+			expect(refusal.code, name).toBe(-32000);
+			expect(refusal.message, name).toContain(
+				'replacement transaction underpriced',
+			);
+		}
+		if (type === 'interval')
+			expect(unaffordable.message).toContain('insufficient funds');
+		expect(w.again.message).toContain('replacement transaction underpriced');
+		expect(w.replaced.first).toEqual([null, null, null]);
+		expect(w.replaced.by).toEqual(['0x5', '0x2', '0x4']);
+		expect(w.reverted).toEqual([true, null]);
+		expect(w.twice).toBe(true);
+		expect(w.mined.three).toEqual([1, null, 1, 1]);
+		expect(w.mined.block).toBe('0x1');
+		// It took the place of the one it replaced.
+		expect(w.mined.order).toBe(final);
+	}
+	expect(c.waiting.interval.kept).toBe(true);
+	expect(c.waiting.interval.mined.value).toBe('0x8');
+	expect(c.waiting.money.over.message).toContain('insufficient funds');
+	expect(c.waiting.money.whole).toBe(1);
+
+	for (const fork of ['cancun', 'osaka', 'coinbase'] as const) {
+		const s = c.contract[fork];
+		expect(s.status, fork).toEqual([...Array(5).fill('0x1'), '0x0', '0x1']);
+		expect(s.from).toEqual([
+			...Array(6).fill('0x0000000000000000000000000000000000000444'),
+			'0x0000000000000000000000000000000000000777',
+		]);
+		expect(s.created).toBe('0x00');
+		// Called back once, then called by itself: its code ran both times.
+		expect(BigInt(s.safe[0])).toBe(0n);
+		expect(BigInt(s.safe[1])).toBe(2n);
+		expect(BigInt(s.ping)).toBe(1n);
+		expect(s.code).toBe('0x5f546001015f5500');
+		expect(s.nonce).toBe('0x7');
+		expect(s.reloaded).toBe(true);
+		expect({gasUsed: s.gasUsed, root: s.root}).toEqual({
+			gasUsed: CONTRACT_SENDER.gasUsed,
+			root: CONTRACT_SENDER[fork],
+		});
+	}
+
 	expect(c.value.before.code).toBe(-32000);
 	expect(c.value.before.message).toContain('insufficient funds');
 	// The gas is not in the estimate.
@@ -84,6 +167,15 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 	expect(c.sync.other).toBe(1);
 	expect(c.sync.fine).toBe('accepted');
 	expect(c.sync.nonce).toBe('0x1');
+	for (const refusal of c.sync.over.ahead)
+		expect(refusal.message).toContain('nonce too high');
+	expect(c.sync.over.kept).toEqual([true, false]);
+	expect(c.sync.over.dropped).toBe(true);
+	expect(c.sync.over.back).toBe(true);
+	expect(c.sync.over.again).toBe(true);
+	expect(c.sync.over.more.message).toContain('insufficient funds');
+	expect(c.sync.over.stays).toBe(true);
+	expect(c.sync.over.next).toBe(1);
 
 	expect(c.snapshot).toEqual({mined: 2, taken: null, again: 2});
 	expect(c.manual.mine).toContain('nonce too high');

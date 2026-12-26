@@ -65,7 +65,13 @@ import type {OverlayStorageStateManager} from './state-manager.js';
 // the two cannot drift into two formats that both work. See its header.
 import {packAddressKey, packSlotKey} from './storage-keys.js';
 import {keccak_256} from '@noble/hashes/sha3.js';
-import type {AccountState, Address, Bytes32, StateStore} from 'evm-wasm-loader';
+import type {
+	AccountChange,
+	AccountState,
+	Address,
+	Bytes32,
+	StateStore,
+} from 'evm-wasm-loader';
 
 /** The entry points built on this store, as its errors name them. */
 export type WasmEngineEntry = 'webevm/revm' | 'webevm/evm2';
@@ -399,7 +405,8 @@ export class SimpleStateManagerStore implements StateStore {
 	}
 
 	// --- the write half ------------------------------------------------------
-	// ONLY a COMMITTING execute reaches these (`Revm#call` cannot be made to
+	// ONLY a COMMITTING execute, and {@link apply}, which makes the calls of one, reach
+	// these (`Revm#call` cannot be made to
 	// commit, whatever its options say), and they arrive with revm's own commit
 	// semantics ALREADY APPLIED: a `SELFDESTRUCT` and an EIP-161 empty-account
 	// clearing both arrive as `clearStorage` then `removeAccount`, and a created
@@ -529,6 +536,33 @@ export class SimpleStateManagerStore implements StateStore {
 		// amendment); before that it left a dead contract's slots readable, and the
 		// two engines' post-state differed on exactly this.
 		this.#connected().removeAccountAt(addrKey(address));
+	}
+
+	/**
+	 * Write what an execution that did not commit would have: the calls the binding
+	 * makes when it commits, in its order.
+	 */
+	apply(changes: readonly AccountChange[]): void {
+		for (const {
+			address,
+			code,
+			codeHash,
+			balance,
+			nonce,
+			...change
+		} of changes) {
+			if (!change.touched) continue;
+			if (change.deleted || change.created) this.clearStorage(address);
+			if (change.deleted) {
+				this.removeAccount(address);
+				continue;
+			}
+			// Empty code is not stored: it is what a cleared EIP-7702 delegation leaves.
+			if (code?.length) this.setCode(codeHash, code);
+			this.setAccount(address, {balance, nonce, codeHash});
+			for (const {slot, value} of change.storage)
+				this.setStorage(address, slot, value);
+		}
 	}
 
 	/**

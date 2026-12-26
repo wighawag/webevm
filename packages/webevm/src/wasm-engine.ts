@@ -15,9 +15,10 @@
  * AND COMMITS it, which is the node's mining path. They are asymmetric in ONE
  * respect and it is a transaction's VALIDITY: `call` relaxes base fee, block gas
  * limit and EIP-3607 because a simulation is not a transaction, and `transact`
- * relaxes NOTHING — `revm-wasm` refuses to combine any of those switches with
+ * relaxes NOTHING: `revm-wasm` refuses to combine any of those switches with
  * committing, so the asymmetry is enforced by the binding rather than merely
- * intended. `Revm#call` is additionally incapable of committing whatever its
+ * intended. The one exception is an impersonated sender that holds code, whose
+ * transaction runs without committing and is then applied (see `transact`). `Revm#call` is additionally incapable of committing whatever its
  * options say, so a read needs neither the checkpoint/revert nor the EIP-2929
  * reset the default `@ethereumjs/evm` engine pays for.
  *
@@ -390,7 +391,8 @@ export function createWasmEngine(
 				//                       never enforced it, so without this the two
 				//                       engines disagree about whether the call runs.
 				//
-				// THEY BELONG TO THIS METHOD AND TO NOTHING ELSE. `revm-wasm` REFUSES to
+				// THEY BELONG TO THIS METHOD AND TO NOTHING ELSE (but `disableEip3607`, for an
+				// impersonated contract: see `transact`). `revm-wasm` REFUSES to
 				// combine any of them with committing (a committed transaction from a
 				// contract address is one the chain would reject), so `transact` below must
 				// not reach for them — and a `commit:false` simulation that copied this
@@ -590,10 +592,17 @@ export function createWasmEngine(
 			// Same split as the read half makes for a CREATE-shaped estimate, and for the
 			// same reason. BOTH entry points commit and check the nonce by default, which
 			// is why neither is mentioned in `options`.
+			// AN IMPERSONATED CONTRACT is the one exception to "nothing else" above. The
+			// binding does not commit with EIP-3607 off, so the transaction is executed
+			// without committing and the store applies what it changed. Every other rule
+			// of a transaction is still checked, the nonce included.
+			const sent: ExecuteOptions = request.allowContractSender
+				? {...options, commit: false, disableEip3607: true}
+				: options;
 			const outcome =
 				tx.to === undefined
-					? evm.create(options)
-					: evm.transact({...options, to: tx.to.bytes});
+					? evm.create(sent)
+					: evm.transact({...sent, to: tx.to.bytes});
 
 			// A TRANSACTION THAT NEVER RAN IS NOT A RECEIPT. revm reports an invalid
 			// transaction as an OUTCOME (`status: 'validation-error'`, zero gas, nothing
@@ -619,6 +628,8 @@ export function createWasmEngine(
 						`${outcome.error ?? `${name} reported no reason`}`,
 				);
 			}
+
+			if (request.allowContractSender) store.apply(outcome.stateChanges!);
 
 			const created = createdAddressOf(outcome, tx, sender);
 			return {

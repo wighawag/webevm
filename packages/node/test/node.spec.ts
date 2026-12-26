@@ -187,6 +187,61 @@ for (const [name, blockTime] of [
 			.toBe(7);
 	});
 
+test('a waiting transaction is found, and can be cancelled with a higher fee', async () => {
+	const {client, wallet, node} = await start({blockTime: 3600});
+	const mine = () => node.request({method: 'evm_mine', params: []});
+	const to = node.accounts[1];
+	const fees = {maxFeePerGas: 10n ** 10n, maxPriorityFeePerGas: 10n ** 9n};
+	const hash = await wallet.sendTransaction({to, value: 5n, nonce: 0, ...fees});
+	expect(await client.getTransaction({hash})).toMatchObject({
+		blockHash: null,
+		blockNumber: null,
+		transactionIndex: null,
+		value: 5n,
+	});
+	const replacements: string[] = [];
+	const receipt = client.waitForTransactionReceipt({
+		hash,
+		onReplaced: ({reason}) => replacements.push(reason),
+	});
+	const cancel = (percent: bigint) =>
+		wallet.sendTransaction({
+			to: wallet.account.address,
+			value: 0n,
+			nonce: 0,
+			maxFeePerGas: (fees.maxFeePerGas * percent) / 100n,
+			maxPriorityFeePerGas: (fees.maxPriorityFeePerGas * percent) / 100n,
+		});
+	await expect(cancel(109n)).rejects.toThrow(
+		'replacement transaction underpriced',
+	);
+	const cancelled = await cancel(110n);
+	await expect(client.getTransaction({hash})).rejects.toThrow('not be found');
+	await mine();
+	expect((await receipt).transactionHash).toBe(cancelled);
+	expect(replacements).toEqual(['cancelled']);
+	expect(await client.getBalance({address: to})).toBe(parseEther('10000'));
+});
+
+test('an impersonated contract sends', async () => {
+	const {client, node, deploy} = await start();
+	const contract = await deploy(loggingHi);
+	const rpc = (method: string, ...params: unknown[]) =>
+		node.request({method, params});
+	const send = () =>
+		rpc('eth_sendTransaction', {from: contract, to: node.accounts[1]});
+	await rpc('hardhat_setBalance', contract, '0xde0b6b3a7640000');
+	await expect(send()).rejects.toThrow('impersonate');
+	await rpc('hardhat_impersonateAccount', contract);
+	const hash = (await send()) as `0x${string}`;
+	expect(await client.waitForTransactionReceipt({hash})).toMatchObject({
+		from: contract,
+		status: 'success',
+	});
+	// Deploying it used the nonce 0 of its creator, and its own starts at 1.
+	expect(await client.getTransactionCount({address: contract})).toBe(2);
+});
+
 test('says what it is, and that it has no subscriptions', async () => {
 	const {client, printed, logged} = await start();
 	const ask = (method: string, params: unknown[] = []) =>

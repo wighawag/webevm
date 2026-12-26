@@ -238,8 +238,8 @@ export async function runMorePersistenceLogChecks(
 
 	// ---- failure paths that compact instead of appending ----
 	const failurePaths = await (async () => {
-		// A batch that fails after a transaction executed (manual mining, two
-		// transactions with one nonce): the first committed, no block was stored.
+		// A batch that fails after a transaction executed (manual mining, a gap
+		// between two nonces): the first committed, no block was stored.
 		const batch = await (async () => {
 			const mem = new MemoryLog();
 			const a = await node(mem, {miningConfig: {type: 'manual'}});
@@ -249,7 +249,7 @@ export async function runMorePersistenceLogChecks(
 			});
 			await a.request({
 				method: 'eth_sendRawTransaction',
-				params: [await signed(0, 2n)],
+				params: [await signed(2, 2n)],
 			});
 			let error = 'DID NOT FAIL';
 			const before = mem.calls.length;
