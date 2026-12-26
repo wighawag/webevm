@@ -626,7 +626,7 @@ test('a reason is kept when an access list left the transaction just enough gas'
 test('no reason is given when nothing tells whether the gas ran out', async () => {
 	const {wallet, deploy, printed} = await start();
 	const deploying = (code: string) => {
-		const size = (code.length / 2).toString(16);
+		const size = (code.length / 2).toString(16).padStart(2, '0');
 		return `0x60${size}600a5f3960${size}5ff3${code}` as const;
 	};
 	const digits = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
@@ -658,6 +658,44 @@ test('no reason is given when nothing tells whether the gas ran out', async () =
 	expect(printed[2]).not.toContain('gas used 258000 of');
 	expect(printed[2]).not.toContain('0xdeadbeef');
 	expect(printed[2]).not.toContain('probably out of gas');
+});
+
+test('no reason is given that only comes from the second run having less gas', async () => {
+	const {wallet, deploy, printed} = await start();
+	const deploying = (code: string) => {
+		const size = (code.length / 2).toString(16).padStart(2, '0');
+		return `0x60${size}600a5f3960${size}5ff3${code}` as const;
+	};
+	// writes a slot, and succeeds
+	const inner = await deploy(deploying('60015f5500'));
+	// reads slots 0 to 5 and calls it. Reverts with 0xbad00bad when the call failed, else 0xdeadbeef.
+	const reads = [0, 1, 2, 3, 4, 5].map((n) => `600${n}5450`).join('');
+	const call = `5f5f5f5f5f73${inner.slice(2)}5af1`;
+	const at = (reads.length + call.length) / 2 + 3 + 12;
+	const outer = await deploy(
+		deploying(
+			`${reads}${call}60${at.toString(16)}5763bad00bad5f526004601cfd5b63deadbeef5f526004601cfd`,
+		),
+	);
+	const storageKeys = [0, 1, 2, 3, 4, 5].map(
+		(n) => `0x${String(n).padStart(64, '0')}` as const,
+	);
+	await wallet.sendTransaction({
+		to: outer,
+		gas: 70_000n,
+		accessList: [{address: outer, storageKeys}],
+	});
+	await expect.poll(() => printed.length).toBe(3);
+	expect(printed[2]).toContain('FAILED transaction');
+	expect(printed[2]).not.toContain('0xbad00bad');
+	// with plenty of gas the two runs agree
+	await wallet.sendTransaction({
+		to: outer,
+		gas: 200_000n,
+		accessList: [{address: outer, storageKeys}],
+	});
+	await expect.poll(() => printed.length).toBe(4);
+	expect(printed[3]).toContain('reverted with 0xdeadbeef');
 });
 
 test('a second run that something else stops does not hide the reason', async () => {

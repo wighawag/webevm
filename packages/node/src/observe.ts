@@ -199,7 +199,7 @@ export function observe(
 			// It ran out of gas the transaction had left, which paid less for what its access
 			// list names. Without a call that could have run out by itself, nor a refund for an
 			// authorization, the transaction did not run out at all, so it failed as the first
-			// run did. Otherwise nothing tells.
+			// run did.
 			const ranOut =
 				exact?.trace?.gasUsed === BigInt(tx.gas) &&
 				BigInt(gasUsed) < BigInt(tx.gas);
@@ -207,8 +207,11 @@ export function observe(
 				last.trace.frames.length === 1 &&
 				last.trace.framesDropped === 0 &&
 				!tx.authorizationList?.length;
-			if (ranOut && tx.accessList?.length && !isAlone) return {};
-			if (exact && !(ranOut && isAlone)) last = exact;
+			// The second run does not get what the lists make cheaper: with the gas the transaction had it can
+			// fail for want of it, and with more go further. Where they differ, neither tells.
+			const hasLists = tx.accessList?.length || tx.authorizationList?.length;
+			if (exact && !(ranOut && isAlone))
+				last = hasLists && exact.revertData !== last.revertData ? {} : exact;
 		}
 		// It used all its gas and the second run did not: what that one failed with is not why.
 		if (
