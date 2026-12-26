@@ -574,6 +574,36 @@ test('a transaction that used all its gas is said to have run out, and no more',
 	expect(spent).not.toHaveProperty('trace');
 });
 
+test('what fails only with more gas than the transaction had is not its reason', async () => {
+	const {wallet, deploy, printed} = await start();
+	// SSTORE(0, 1), then REVERT(28, 4)
+	const inner = await deploy(
+		'0x6011600a5f3960115ff360015f5563deadbeef5f526004601cfd',
+	);
+	// calls it with all but 1/64 of its gas, and passes on what it fails with
+	const outer = await deploy(
+		`0x6026600a5f3960265ff35f5f5f5f5f73${inner.slice(2)}5af1503d5f5f3e3d5ffd`,
+	);
+	await wallet.sendTransaction({to: outer, gas: 60_000n});
+	await wallet.sendTransaction({to: outer, gas: 45_000n});
+	await expect.poll(() => printed.length).toBe(4);
+	expect(printed[2]).toContain('reverted with 0xdeadbeef');
+	// the inner call ran out, and the outer one had some left
+	expect(printed[3]).not.toContain('gas used 45000 of');
+	expect(printed[3]).not.toContain('0xdeadbeef');
+	expect(printed[3]).toContain('reverted with no data');
+});
+
+test('a reason is kept when the limit is just what the data is charged', async () => {
+	const {wallet, deploy, printed} = await start();
+	const to = await deploy(reverting);
+	const data = `0x${'11'.repeat(3000)}` as const;
+	await wallet.sendTransaction({to, data, gas: 141_000n});
+	await expect.poll(() => printed.length).toBe(2);
+	expect(printed[1]).toContain('gas used 141000 of 141000');
+	expect(printed[1]).toContain('reverted with 0xdeadbeef');
+});
+
 test('a broken build costs no line of the others', async () => {
 	const content = 'contract Refuser { function no() external { revert(); } }';
 	const {client, deploy, printed} = await start({

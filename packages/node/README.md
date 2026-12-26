@@ -105,7 +105,7 @@ FAILED eth_call to 0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0 (function 0x01ec44
   at Game.nestedRequire (src/Game.sol:147:9)
 ```
 
-It reads `out/` again after each `forge build`. The names of internal functions need `ast = true` in `foundry.toml`. With the optimizer or `via_ir`, every line says `approximately`, and some calls have none. A mined transaction that ran out of gas has none either, nor one that cost no more than the least its data is charged: running it again does not tell where it stopped. The clients of the node are answered as before.
+It reads `out/` again after each `forge build`. The names of internal functions need `ast = true` in `foundry.toml`. With the optimizer or `via_ir`, every line says `approximately`, and some calls have none. A mined transaction that ran out of gas, or reached an `INVALID` instruction, has none either, nor one that cost no more than the least its data is charged: running it again does not tell where it stopped. The clients of the node are answered as before.
 
 ## Hooks
 

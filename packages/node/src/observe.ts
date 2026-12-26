@@ -185,17 +185,22 @@ export function observe(
 	): Promise<Pick<TransactionEntry, 'revertData' | 'trace'>> {
 		const isSame = ({trace}: {trace?: FailureTrace}) =>
 			trace !== undefined && ranAsMined(trace, BigInt(gasUsed));
-		const first = await runAgain(tx, blockHash, tx.gas);
-		if (isSame(first)) return first;
-		// It ran out of gas. What a run with more fails with, if it does, comes later.
-		if (BigInt(gasUsed) === BigInt(tx.gas)) return {revertData: '0x'};
-		// A call has all of its gas to run with, a transaction what its data leaves.
-		const left = BigInt(tx.gas) - (first.trace?.intrinsicGas ?? 0n);
-		if (first.trace && left > 0n) {
-			const second = await runAgain(tx, blockHash, `0x${left.toString(16)}`);
-			if (isSame(second)) return second;
+		let last = await runAgain(tx, blockHash, tx.gas);
+		if (isSame(last)) return last;
+		// A call has all of its gas to run with, a transaction what its data leaves. With more
+		// it may fail for another reason, which comes later.
+		const left = BigInt(tx.gas) - (last.trace?.intrinsicGas ?? 0n);
+		if (last.trace && left > 0n) {
+			last = await runAgain(tx, blockHash, `0x${left.toString(16)}`);
+			if (isSame(last)) return last;
 		}
-		return first.revertData === undefined ? {} : {revertData: first.revertData};
+		// It used all its gas and the second run did not: what that one failed with is not why.
+		if (
+			BigInt(gasUsed) === BigInt(tx.gas) &&
+			last.trace?.gasUsed !== BigInt(gasUsed)
+		)
+			return {revertData: '0x'};
+		return last.revertData === undefined ? {} : {revertData: last.revertData};
 	}
 
 	async function transactionEntry(
