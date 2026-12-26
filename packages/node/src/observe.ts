@@ -197,11 +197,18 @@ export function observe(
 			const exact = await runAgain(tx, blockHash, `0x${left.toString(16)}`);
 			if (exact && isSame(exact)) return exact;
 			// It ran out of gas the transaction had left, which paid less for what its access
-			// list names: it says nothing, and what the first run failed with stands.
+			// list names. Without a call that could have run out by itself, nor a refund for an
+			// authorization, the transaction did not run out at all, so it failed as the first
+			// run did. Otherwise nothing tells.
 			const ranOut =
 				exact?.trace?.gasUsed === BigInt(tx.gas) &&
 				BigInt(gasUsed) < BigInt(tx.gas);
-			if (exact && !ranOut) last = exact;
+			const isAlone =
+				last.trace.frames.length === 1 &&
+				last.trace.framesDropped === 0 &&
+				!tx.authorizationList?.length;
+			if (ranOut && tx.accessList?.length && !isAlone) return {};
+			if (exact && !(ranOut && isAlone)) last = exact;
 		}
 		// It used all its gas and the second run did not: what that one failed with is not why.
 		if (

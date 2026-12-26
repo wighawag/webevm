@@ -623,6 +623,43 @@ test('a reason is kept when an access list left the transaction just enough gas'
 	expect(printed[1]).toContain('reverted with 0xdeadbeef');
 });
 
+test('no reason is given when nothing tells whether the gas ran out', async () => {
+	const {wallet, deploy, printed} = await start();
+	const deploying = (code: string) => {
+		const size = (code.length / 2).toString(16);
+		return `0x60${size}600a5f3960${size}5ff3${code}` as const;
+	};
+	const digits = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+	// writes ten slots, then REVERT(28, 4)
+	const inner = await deploy(
+		deploying(
+			`${digits.map((n) => `6001600${n}55`).join('')}63deadbeef5f526004601cfd`,
+		),
+	);
+	// calls it, reads slots 0 to 5, and passes on what it failed with
+	const reads = digits.slice(0, 6).map((n) => `600${n}5450`);
+	const outer = await deploy(
+		deploying(
+			`5f5f5f5f5f73${inner.slice(2)}5af150${reads.join('')}3d5f5f3e3d5ffd`,
+		),
+	);
+	const storageKeys = digits
+		.slice(0, 6)
+		.map((n) => `0x${String(n).padStart(64, '0')}` as const);
+	// The inner call runs out, and the outer one has enough left for its reads, which the list makes
+	// cheaper. The second run has not: it runs out altogether, as it would had nothing run out before.
+	await wallet.sendTransaction({
+		to: outer,
+		gas: 258_000n,
+		accessList: [{address: outer, storageKeys}],
+	});
+	await expect.poll(() => printed.length).toBe(3);
+	expect(printed[2]).toContain('FAILED transaction');
+	expect(printed[2]).not.toContain('gas used 258000 of');
+	expect(printed[2]).not.toContain('0xdeadbeef');
+	expect(printed[2]).not.toContain('probably out of gas');
+});
+
 test('a second run that something else stops does not hide the reason', async () => {
 	let mined = (_: {hash: string}) => {};
 	const calls: string[] = [];
