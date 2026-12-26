@@ -384,8 +384,8 @@ export interface ReadCallResult {
  * an engine reads off {@link tx}, and that is the whole reason this field exists.
  *
  * WHAT IS DELIBERATELY ABSENT: any switch that relaxes this transaction's
- * VALIDITY. The read path's simulation switches (base fee, block gas limit,
- * EIP-3607 — see the `call` side of `src/wasm-engine.ts`) have no counterpart here, and
+ * VALIDITY, but one ({@link allowContractSender}). The read path's simulation
+ * switches (base fee, block gas limit: see the `call` side of `src/wasm-engine.ts`) have no counterpart here, and
  * `@ethereumjs/vm`'s own `skipHardForkValidation` stays INSIDE the default engine
  * where it means something (see `src/engine.ts`). Its `skipBlockGasLimitValidation`
  * is not here either, and it is no longer there: it relaxed a rule only ONE engine
@@ -438,9 +438,17 @@ export interface TransactionRequest {
 	 * OBSERVE every call frame into this address, exactly as on a read: see
 	 * {@link ReadCallRequest.recordCallsTo}. It changes nothing about the
 	 * transaction's VALIDITY or its execution, which is why it is admissible on a
-	 * request that admits no relaxation (above).
+	 * request that admits no relaxation (above) but the next one.
 	 */
 	readonly recordCallsTo?: Address;
+	/**
+	 * THE ONE RELAXATION: the sender may hold code, which EIP-3607 forbids. The node
+	 * sets it only for a sender that IS a contract and did not sign the transaction,
+	 * that is an impersonated one (ADR 0002), which no real chain has. The code stays
+	 * in place, so a callback into the sender runs it. An engine that ignores this
+	 * refuses the transaction, and nothing runs.
+	 */
+	readonly allowContractSender?: true;
 }
 
 /**

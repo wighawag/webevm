@@ -1,6 +1,12 @@
 /** The assertions on helpers/queued-transactions.ts, the same for every engine. */
 import {expect} from '@playwright/test';
 
+/** What the contract's five transactions cost and leave: one answer for all engines. */
+const CONTRACT_SENDER = {
+	gasUsed: [21000, 65326, 53274, 58036, 26010],
+	root: '0x9cdc13ce72ba026c2a3ebe6422c91a400d8c927d54e3bacdfb1f58bef0ad4eab',
+};
+
 export function assertQueuedTransactions(c: Record<string, any>) {
 	const {manual, interval} = c.estimate;
 	for (const e of [manual, interval]) {
@@ -28,7 +34,7 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 	expect(i.fine).toBe(4);
 	expect(i.sink).toBe(6);
 	expect(i.warnings).toHaveLength(2);
-	expect(i.warnings[0]).toContain(i.twin);
+	expect(i.warnings[0]).toContain(i.late);
 	expect(i.warnings[0]).toContain('nonce too low');
 	expect(i.warnings[1]).toContain(i.poor);
 	expect(i.warnings[1]).toContain('insufficient funds');
@@ -71,6 +77,76 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 	expect(a.left).toBe('0x0');
 	expect(a.tooEarly.message).toContain('insufficient funds');
 	expect(a.ahead).toBe(5);
+
+	for (const type of ['interval', 'manual']) {
+		const w = c.waiting[type];
+		const {three, price, gap, final} = w.hashes;
+		const nowhere = {
+			blockHash: null,
+			blockNumber: null,
+			transactionIndex: null,
+		};
+		expect(w.waiting.first).toMatchObject({
+			...nowhere,
+			hash: three[0],
+			from: w.senders.A.toLowerCase(),
+			nonce: '0x0',
+			value: '0x1',
+			type: '0x2',
+			maxPriorityFeePerGas: '0xf',
+		});
+		expect(w.waiting.legacy).toMatchObject({
+			...nowhere,
+			hash: price,
+			from: w.senders.B.toLowerCase(),
+			type: '0x0',
+		});
+		expect(w.waiting.legacy).not.toHaveProperty('maxFeePerGas');
+		expect(w.waiting.gap).toMatchObject({...nowhere, hash: gap, nonce: '0x4'});
+		expect(w.waiting.receipt).toBe(null);
+		expect(w.waiting.upper).toBe(three[0]);
+		// One nonce each, whatever replaces it.
+		expect(w.counts).toEqual(['0x3', '0x3']);
+		const {unaffordable, ...underpriced} = w.refused;
+		for (const [name, refusal] of Object.entries<any>(underpriced)) {
+			expect(refusal.code, name).toBe(-32000);
+			expect(refusal.message, name).toContain(
+				'replacement transaction underpriced',
+			);
+		}
+		if (type === 'interval')
+			expect(unaffordable.message).toContain('insufficient funds');
+		expect(w.again.message).toContain('replacement transaction underpriced');
+		expect(w.replaced.first).toEqual([null, null, null]);
+		expect(w.replaced.by).toEqual(['0x5', '0x2', '0x4']);
+		expect(w.reverted).toEqual([true, null]);
+		expect(w.twice).toBe(true);
+		expect(w.mined.three).toEqual([1, null, 1, 1]);
+		expect(w.mined.block).toBe('0x1');
+		// It took the place of the one it replaced.
+		expect(w.mined.order).toBe(final);
+	}
+	expect(c.waiting.interval.kept).toBe(true);
+	expect(c.waiting.interval.mined.value).toBe('0x8');
+	expect(c.waiting.money.over.message).toContain('insufficient funds');
+	expect(c.waiting.money.whole).toBe(1);
+
+	for (const fork of ['cancun', 'osaka']) {
+		const s = c.contract[fork];
+		expect(s.status, fork).toEqual(Array(5).fill('0x1'));
+		expect(new Set(s.from)).toEqual(
+			new Set(['0x0000000000000000000000000000000000000444']),
+		);
+		expect(s.created).toBe('0x00');
+		// Called back once, then called by itself: its code ran both times.
+		expect(BigInt(s.safe[0])).toBe(0n);
+		expect(BigInt(s.safe[1])).toBe(2n);
+		expect(BigInt(s.ping)).toBe(1n);
+		expect(s.code).toBe('0x5f546001015f5500');
+		expect(s.nonce).toBe('0x6');
+		expect(s.reloaded).toBe(true);
+		expect({gasUsed: s.gasUsed, root: s.root}).toEqual(CONTRACT_SENDER);
+	}
 
 	expect(c.value.before.code).toBe(-32000);
 	expect(c.value.before.message).toContain('insufficient funds');

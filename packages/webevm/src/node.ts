@@ -118,6 +118,7 @@ import {
 	type SerializedLog,
 	type SerializedTx,
 	type SerializedHistoryBlock,
+	TransactionResult,
 } from './types.js';
 // TYPE-ONLY: the console-log decoder is injected (NodeOptions.consoleLog), and
 // the core graph imports none of `webevm/console-log`'s code (ADR 0018).
@@ -424,13 +425,23 @@ function upfrontCost(tx: TypedTransaction): bigint {
 	return tx.value + tx.gasLimit * feeCap(tx);
 }
 
+/** The fee fields of any type: a price, or a cap and a tip. */
+interface FeeFields {
+	readonly gasPrice?: bigint;
+	readonly maxFeePerGas?: bigint;
+	readonly maxPriorityFeePerGas?: bigint;
+}
+
 /** The most a transaction offers per gas, whatever its type. */
 function feeCap(tx: TypedTransaction): bigint {
-	const {maxFeePerGas, gasPrice} = tx as {
-		maxFeePerGas?: bigint;
-		gasPrice?: bigint;
-	};
+	const {maxFeePerGas, gasPrice} = tx as FeeFields;
 	return maxFeePerGas ?? gasPrice!;
+}
+
+/** The most it offers per gas above the base fee: a price is both. */
+function tipCap(tx: TypedTransaction): bigint {
+	const {maxPriorityFeePerGas, gasPrice} = tx as FeeFields;
+	return maxPriorityFeePerGas ?? gasPrice!;
 }
 
 /**
@@ -1673,6 +1684,52 @@ export async function createNodeWithInternals(
 		);
 	}
 
+	/** A transaction as the node reports it, but for the block it is in. */
+	function describe({
+		tx,
+		raw,
+		sender,
+	}: SubmittedTx): Omit<
+		SerializedTx,
+		'blockNumber' | 'blockHash' | 'transactionIndex'
+	> {
+		const {gasPrice, maxFeePerGas, maxPriorityFeePerGas} = tx as FeeFields;
+		const orNull = (fee?: bigint) => (fee === undefined ? null : numHex(fee));
+		return {
+			hash: txHashOf(tx),
+			raw: hex(raw),
+			from: sender.toString(),
+			to: tx.to ? tx.to.toString() : null,
+			nonce: Number(tx.nonce),
+			value: numHex(tx.value),
+			input: hex(tx.data),
+			type: tx.type,
+			gas: numHex(tx.gasLimit),
+			gasPrice: orNull(gasPrice),
+			maxFeePerGas: orNull(maxFeePerGas),
+			maxPriorityFeePerGas: orNull(maxPriorityFeePerGas),
+		};
+	}
+
+	/** Hand a transaction the node has admitted to the engine. */
+	async function transact(
+		submitted: SubmittedTx,
+		block: Block,
+		recordCallsTo?: Address,
+	): Promise<TransactionResult> {
+		const {tx, sender} = submitted;
+		const fromContract = (await sm.getAccount(sender))?.isContract();
+		return engine.transact({
+			tx,
+			sender,
+			block,
+			...(recordCallsTo === undefined ? {} : {recordCallsTo}),
+			...(fromContract && isImpersonated(submitted)
+				? {allowContractSender: true}
+				: {}),
+		});
+	}
+
 	/** Why a queued transaction was dropped, for the call that waits for it. */
 	const refusals = new WeakMap<SubmittedTx, unknown>();
 
@@ -1696,7 +1753,7 @@ export async function createNodeWithInternals(
 					continue;
 				}
 				try {
-					await refuseIfSenderCannotSend(tx, sender);
+					await refuseIfSenderCannotSend(submitted);
 					await run(submitted);
 					anyRan = true;
 				} catch (error) {
@@ -1776,16 +1833,9 @@ export async function createNodeWithInternals(
 				// installed one happens to speak. Nothing has been committed for this
 				// transaction when it throws: no receipt is built, no log is recorded, and
 				// the block below is never stored.
-				if (!asQueue) await refuseIfSenderCannotSend(tx, sender);
+				if (!asQueue) await refuseIfSenderCannotSend(current);
 				executed = true;
-				const res = await engine.transact({
-					tx,
-					sender,
-					block,
-					...(consoleAddress === undefined
-						? {}
-						: {recordCallsTo: consoleAddress}),
-				});
+				const res = await transact(current, block, consoleAddress);
 				committed = current;
 				cumulativeGasUsed += res.gasUsed;
 				const h = txHashOf(tx);
@@ -1832,30 +1882,10 @@ export async function createNodeWithInternals(
 				receipts.set(h, receipt);
 
 				const stx: SerializedTx = {
-					hash: h,
-					raw: hex(raw),
-					from,
-					to,
-					nonce: Number((tx as any).nonce),
-					value: numHex((tx as any).value ?? 0n),
-					input: hex((tx as any).data ?? new Uint8Array()),
-					type: (tx as any).type ?? 0,
+					...describe(current),
 					blockNumber,
 					blockHash,
 					transactionIndex: txIndex,
-					gas: numHex((tx as any).gasLimit),
-					gasPrice:
-						(tx as any).gasPrice !== undefined
-							? numHex((tx as any).gasPrice)
-							: null,
-					maxFeePerGas:
-						(tx as any).maxFeePerGas !== undefined
-							? numHex((tx as any).maxFeePerGas)
-							: null,
-					maxPriorityFeePerGas:
-						(tx as any).maxPriorityFeePerGas !== undefined
-							? numHex((tx as any).maxPriorityFeePerGas)
-							: null,
 				};
 				transactions.set(h, stx);
 				txHashes.push(h);
@@ -1993,13 +2023,13 @@ export async function createNodeWithInternals(
 
 	/**
 	 * Run `queued` as the next block will, `read` what that leaves, and put everything
-	 * back. `last` is judged at its turn and not executed: `couldRun` says whether it
+	 * back. `judged` is judged at its turn and not executed: `couldRun` says whether it
 	 * could, and is undefined when it still waits for an earlier nonce.
 	 */
 	async function rehearse<T>(
 		queued: readonly SubmittedTx[],
 		read: (block: Block, couldRun?: boolean) => Promise<T>,
-		last?: SubmittedTx,
+		judged?: SubmittedTx,
 	): Promise<T> {
 		const block = nextBlock();
 		let couldRun: boolean | undefined;
@@ -2008,15 +2038,15 @@ export async function createNodeWithInternals(
 			await runQueued(
 				queued,
 				async (one) => {
-					if (one === last) {
+					if (one === judged) {
 						couldRun = true;
 						return;
 					}
-					await engine.transact({tx: one.tx, sender: one.sender, block});
+					await transact(one, block);
 				},
 				(one) => {
 					// The mining that meets the others says so.
-					if (one === last) couldRun = false;
+					if (one === judged) couldRun = false;
 				},
 			);
 			return await read(block, couldRun);
@@ -2121,13 +2151,7 @@ export async function createNodeWithInternals(
 			// recovery, unchanged, and the two are proven to authenticate identically
 			// (test/helpers/sender-recovery.ts) — on the transactions they ACCEPT and
 			// on the ones they must REFUSE.
-			return {
-				tx,
-				raw,
-				sender: engineEcrecover
-					? recoverSender(tx, common, engineEcrecover)
-					: tx.getSenderAddress(),
-			};
+			return {tx, raw, sender: signerOf(tx)};
 		}
 		if (senderMode !== 'trusted') {
 			throw new RpcError(
@@ -2144,6 +2168,12 @@ export async function createNodeWithInternals(
 		// rewritten to carry the claimed sender, because the sender does not live on it.
 		const tx = createTxFromRLP(raw, {common});
 		return {tx, raw, sender: from};
+	}
+
+	function signerOf(tx: TypedTransaction): Address {
+		return engineEcrecover
+			? recoverSender(tx, common, engineEcrecover)
+			: tx.getSenderAddress();
 	}
 
 	function refuseIfTypeBeforeItsFork(raw: Uint8Array): void {
@@ -2288,9 +2318,9 @@ export async function createNodeWithInternals(
 	 * too-high nonce is refused rather than queued.
 	 */
 	async function refuseIfSenderCannotSend(
-		tx: TypedTransaction,
-		sender: Address,
+		submitted: SubmittedTx,
 	): Promise<void> {
+		const {tx, sender} = submitted;
 		// ONE READ of the sender's account, for every rule: a missing account is a
 		// sender at nonce 0 holding nothing, which is exactly how every other read on
 		// this node reports it (`eth_getTransactionCount`, `eth_getBalance`).
@@ -2309,7 +2339,7 @@ export async function createNodeWithInternals(
 					`${stateNonce} — eth_getTransactionCount reports the sender's next nonce.`,
 			);
 		}
-		await refuseIfSenderIsContract(sender, account);
+		await refuseIfSenderIsContract(submitted, account);
 		refuseIfSenderCannotPay(tx, sender, account);
 	}
 
@@ -2329,19 +2359,36 @@ export async function createNodeWithInternals(
 		);
 	}
 
+	/**
+	 * Whether the caller of an `evm_*As` method claims a sender that did not sign. That
+	 * is impersonation, where the other use of those methods only skips a recovery
+	 * (ADR 0002), so the signature is what tells them apart. It costs the recovery, so
+	 * it is only asked for a sender that holds code.
+	 */
+	function isImpersonated({tx, sender}: SubmittedTx): boolean {
+		try {
+			return !signerOf(tx).equals(sender);
+		} catch {
+			return true; // a fabricated signature may recover to nobody
+		}
+	}
+
 	/** EIP-3607, which both engines enforce, each in its own words. */
 	async function refuseIfSenderIsContract(
-		sender: Address,
+		submitted: SubmittedTx,
 		account: Account | undefined,
 	): Promise<void> {
 		if (!account?.isContract()) return;
+		const {sender} = submitted;
 		const code = await sm.getCode(sender);
 		if (equalsBytes(code.subarray(0, 3), DELEGATION_PREFIX)) return;
+		if (isImpersonated(submitted)) return;
 		throw new RpcError(
 			-32000,
 			`sender not an eoa: address ${sender.toString()} holds code, and EIP-3607 ` +
-				`lets no contract send a transaction. This node has no exception for an ` +
-				`impersonated one.`,
+				`lets no contract send a transaction it signed. An impersonated one may: ` +
+				`impersonate it, or send with evm_sendRawTransactionAs a transaction its ` +
+				`key did not sign.`,
 		);
 	}
 
@@ -2373,7 +2420,7 @@ export async function createNodeWithInternals(
 	 * several that are affordable one by one and not together are all accepted, as on
 	 * anvil and Hardhat, since what the first ones really cost is not known yet. When
 	 * the head has too little, the queue may hold the transfer that funds the sender, so
-	 * it is rehearsed with this transaction at its end, where the timer will meet it.
+	 * it is rehearsed with this transaction in it (`queued`), where the timer will meet it.
 	 * anvil and Hardhat refuse that one, but this node has always mined it.
 	 *
 	 * One whose nonce is ahead waits, but not without the money: nothing says it will
@@ -2381,22 +2428,20 @@ export async function createNodeWithInternals(
 	 */
 	async function refuseIfItWouldBeDropped(
 		submitted: SubmittedTx,
+		queued: readonly SubmittedTx[],
 	): Promise<void> {
 		const {tx, sender} = submitted;
 		const account = await sm.getAccount(sender);
 		refuseIfNonceUsed(tx, sender, account);
-		await refuseIfSenderIsContract(sender, account);
+		await refuseIfSenderIsContract(submitted, account);
 		const canPay = (from: Account | undefined) =>
 			(from?.balance ?? 0n) >= upfrontCost(tx);
 		if (canPay(account)) return;
-		// Sent again while it waits, as a client that heard no answer does: it was accepted.
-		const hash = txHashOf(tx);
-		if (pending.some((one) => txHashOf(one.tx) === hash)) return;
 		const funded =
-			pending.length > 0 &&
+			queued.length > 1 &&
 			(await pureRead(() =>
 				rehearse(
-					[...pending, submitted],
+					queued,
 					async (_, couldRun) =>
 						couldRun ?? canPay(await sm.getAccount(sender)),
 					submitted,
@@ -2480,29 +2525,64 @@ export async function createNodeWithInternals(
 		);
 	}
 
+	/**
+	 * REFUSE A REPLACEMENT THAT DOES NOT PAY MORE: 10% on both the fee cap and the tip,
+	 * rounded up, a legacy price being both. That is geth's and Hardhat's rule. anvil
+	 * takes any higher cap, so a wallet that passes there may be refused by a real node,
+	 * which a local one should tell it first.
+	 */
+	function refuseIfUnderpriced(tx: TypedTransaction, first: SubmittedTx): void {
+		const raised = (fee: bigint) => (fee * 110n + 99n) / 100n;
+		const cap = raised(feeCap(first.tx));
+		const tip = raised(tipCap(first.tx));
+		if (feeCap(tx) >= cap && tipCap(tx) >= tip) return;
+		throw new RpcError(
+			-32000,
+			`replacement transaction underpriced: ${txHashOf(first.tx)} waits with nonce ` +
+				`${tx.nonce} of ${first.sender.toString()}. To replace it, raise both fees by ` +
+				`10%: a maxFeePerGas of at least ${cap} and a maxPriorityFeePerGas of at least ` +
+				`${tip} (or a gasPrice of at least ${cap > tip ? cap : tip}).`,
+		);
+	}
+
 	/** Queue-or-execute a submitted tx; returns the hash, or the receipt if `sync`. */
 	async function submit(
-		submitted: SubmittedTx,
+		incoming: SubmittedTx,
 		sync: boolean,
 	): Promise<unknown> {
+		// The one waiting with its sender and nonce, which it replaces, in its place.
+		const first = pending.find(
+			({tx, sender}) =>
+				tx.nonce === incoming.tx.nonce && sender.equals(incoming.sender),
+		);
+		// Sent again while it waits, as a client that heard no answer does: it was accepted.
+		const again =
+			first !== undefined && txHashOf(first.tx) === txHashOf(incoming.tx);
+		const submitted = again ? first : incoming;
 		refuseIfOverBlockGasLimit(submitted.tx);
 		refuseIfBelowIntrinsicGas(submitted.tx);
 		refuseIfBelowBaseFee(submitted.tx, submitted.sender);
-		if (miningConfig.type === 'interval')
-			await refuseIfItWouldBeDropped(submitted);
+		const queued =
+			first === undefined
+				? [...pending, submitted]
+				: pending.map((one) => (one === first ? submitted : one));
+		if (miningConfig.type === 'interval' && !again)
+			await refuseIfItWouldBeDropped(submitted, queued);
+		if (first !== undefined && !again) refuseIfUnderpriced(submitted.tx, first);
 		const h = txHashOf(submitted.tx);
 		if (miningConfig.type === 'auto') {
 			await executeAndMine([submitted]);
 		} else {
-			pending.push(submitted);
+			pending.splice(0, pending.length, ...queued);
 			if (sync) {
 				await mineBlock();
 				// Interval mining leaves out what cannot run, and this caller hears why.
 				if (refusals.has(submitted)) throw refusals.get(submitted);
 				const waits = pending.indexOf(submitted);
 				if (waits !== -1) {
-					pending.splice(waits, 1);
-					await refuseIfSenderCannotSend(submitted.tx, submitted.sender);
+					// Unless it was already waiting, for the call that sent it first.
+					if (!again) pending.splice(waits, 1);
+					await refuseIfSenderCannotSend(submitted);
 				}
 			}
 		}
@@ -2870,7 +2950,13 @@ export async function createNodeWithInternals(
 		};
 	}
 
-	function txToRpc(t: SerializedTx) {
+	function txToRpc(
+		t: ReturnType<typeof describe> &
+			Partial<
+				Pick<SerializedTx, 'blockHash' | 'blockNumber' | 'transactionIndex'>
+			>,
+	) {
+		const orNull = (n?: number) => (n === undefined ? null : numHex(n));
 		// The 1559 fee fields are OMITTED for a legacy transaction rather than emitted as
 		// `null`, which is what geth does. The difference is not cosmetic: consumers branch with
 		// `'maxFeePerGas' in tx`, so a present-but-null field sends them down the 1559 path and
@@ -2879,9 +2965,10 @@ export async function createNodeWithInternals(
 		return {
 			hash: t.hash,
 			nonce: numHex(t.nonce),
-			blockHash: t.blockHash,
-			blockNumber: numHex(t.blockNumber),
-			transactionIndex: numHex(t.transactionIndex),
+			// All three are null while it waits for its block, as on every node.
+			blockHash: t.blockHash ?? null,
+			blockNumber: orNull(t.blockNumber),
+			transactionIndex: orNull(t.transactionIndex),
 			from: t.from,
 			to: t.to,
 			value: t.value,
@@ -4347,8 +4434,11 @@ export async function createNodeWithInternals(
 				return r ? receiptToRpc(r) : null;
 			}
 			case 'eth_getTransactionByHash': {
-				const t = transactions.get(String(params[0]).toLowerCase());
-				return t ? txToRpc(t) : null;
+				const hash = String(params[0]).toLowerCase();
+				const t = transactions.get(hash);
+				if (t) return txToRpc(t);
+				const waiting = pending.find((one) => txHashOf(one.tx) === hash);
+				return waiting ? txToRpc(describe(waiting)) : null;
 			}
 
 			case 'eth_getLogs': {

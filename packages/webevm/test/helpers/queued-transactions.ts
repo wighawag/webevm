@@ -11,6 +11,10 @@
  *     then, in the words automatic mining uses, by every method that sends.
  *   - `affordable`: what is NOT refused, because it can still run: several transactions
  *     that are affordable one by one, and one that a waiting transfer will pay for.
+ *   - `waiting`: a transaction is found by its hash before it has a block, and one with
+ *     the same sender and nonce replaces it when it pays 10% more.
+ *   - `contract`: an impersonated contract sends. The state it leaves is pinned, so it is
+ *     the same on every engine.
  *   - `sync`: a caller that waits for its transaction hears why it cannot run.
  *   - `manual`: `mine()` still fails, for the caller who queued it.
  *   - `reload`: the persistence log holds what was mined, and replays to the same head.
@@ -185,11 +189,12 @@ async function intervalChecks(makeEngine: EngineFactory | undefined) {
 		await send(node, B, 0);
 		await rq(node, 'evm_mine');
 		const two = await minedIn(node, waiting);
-		// Both could run when they were sent. The second with one nonce, and the one
-		// whose sender lost its balance since, are dropped, for good.
+		// All could run when they were sent. The one whose nonce was used since, and the
+		// one whose sender lost its balance since, are dropped, for good.
 		const fine = await send(node, A, 2);
-		const twin = await send(node, A, 2, SINK, 30_000n);
+		const late = await send(node, B, 2);
 		const poor = await send(node, C, 1);
+		await rq(node, 'evm_setNonce', B.address, '0x3');
 		await rq(node, 'evm_setBalance', C.address, '0x1');
 		await rq(node, 'evm_mine');
 		await rq(node, 'evm_mine');
@@ -197,13 +202,13 @@ async function intervalChecks(makeEngine: EngineFactory | undefined) {
 			one,
 			stillWaiting,
 			two,
-			dropped: [await minedIn(node, twin), await minedIn(node, poor)],
+			dropped: [await minedIn(node, late), await minedIn(node, poor)],
 			// The client can ask again: the node says why it cannot run.
 			again: await outcome(send(node, C, 1)),
 			fine: await minedIn(node, fine),
 			sink: Number(await rq(node, 'eth_getBalance', SINK, 'latest')),
 			warnings,
-			twin,
+			late,
 			poor,
 		};
 	} finally {
@@ -215,8 +220,8 @@ async function intervalChecks(makeEngine: EngineFactory | undefined) {
 /** Nobody funded it. */
 const POOR = privateKeyToAccount(key(0xd4));
 const ETHER = 10n ** 18n;
-/** Holds code, so it may not send (EIP-3607). Its key does not matter. */
-const CONTRACT = DEARER;
+/** Holds code, so it may not send what it signed (EIP-3607). */
+const CODED = privateKeyToAccount(key(0xe5));
 
 const failure = (p: Promise<unknown>) =>
 	p.then(
@@ -234,6 +239,13 @@ async function refusedChecks(makeEngine: EngineFactory | undefined) {
 		});
 		try {
 			const mine = () => rq(node, 'evm_mine');
+			await rq(
+				node,
+				'evm_setBalance',
+				CODED.address,
+				'0x' + ETHER.toString(16),
+			);
+			await rq(node, 'evm_setCode', CODED.address, '0x00');
 			await send(node, A, 0);
 			if (type !== 'auto') await mine();
 			// Something waits, so a sender that cannot pay is looked for in the queue too.
@@ -245,6 +257,7 @@ async function refusedChecks(makeEngine: EngineFactory | undefined) {
 				unfunded: await signed(POOR, 0),
 				overItsBalance: await signed(B, 0, SINK, 21_000n, 100n * ETHER),
 				replay: await signed(A, 0, SINK, 30_000n),
+				contract: await signed(CODED, 0),
 				legacyBelowBaseFee: await B.signTransaction({
 					chainId: CHAIN_ID,
 					type: 'legacy',
@@ -267,6 +280,7 @@ async function refusedChecks(makeEngine: EngineFactory | undefined) {
 				unfunded: POOR,
 				overItsBalance: B,
 				replay: A,
+				contract: CODED,
 				legacyBelowBaseFee: B,
 				belowBaseFee: B,
 			};
@@ -282,20 +296,6 @@ async function refusedChecks(makeEngine: EngineFactory | undefined) {
 					await failure(rq(node, 'evm_sendRawTransactionAs', raw, from)),
 					await failure(rq(node, 'evm_sendRawTransactionSyncAs', raw, from)),
 				];
-			}
-			if (type !== 'manual') {
-				await rq(node, 'evm_setBalance', CONTRACT, '0x' + ETHER.toString(16));
-				refused.contract = [
-					await failure(
-						rq(
-							node,
-							'evm_sendRawTransactionAs',
-							await signed(POOR, 0),
-							CONTRACT,
-						),
-					),
-				];
-				await rq(node, 'evm_setBalance', CONTRACT, '0x0');
 			}
 			out[type] = {
 				refused,
@@ -395,6 +395,275 @@ async function affordableChecks(makeEngine: EngineFactory | undefined) {
 		console.warn = warn;
 		await node.dispose();
 	}
+}
+
+async function waitingChecks(makeEngine: EngineFactory | undefined) {
+	const out: Record<string, any> = {};
+	for (const type of ['interval', 'manual'] as const) {
+		const node = await nodeWith(makeEngine, type);
+		try {
+			const mine = () => rq(node, 'evm_mine');
+			const at = (hash: string) => rq(node, 'eth_getTransactionByHash', hash);
+			/** Nonce `n` of `from`, at `cap` and `tip` in tenths of the base fee. */
+			const priced = async (
+				from: Account,
+				n: number,
+				cap: bigint,
+				tip: bigint,
+				value = 1n,
+			) =>
+				rq<string>(
+					node,
+					'eth_sendRawTransaction',
+					await from.signTransaction({
+						chainId: CHAIN_ID,
+						type: 'eip1559',
+						nonce: n,
+						gas: 21_000n,
+						maxFeePerGas: cap,
+						maxPriorityFeePerGas: tip,
+						to: SINK,
+						value,
+					}),
+				);
+			const legacy = async (from: Account, n: number, gasPrice: bigint) =>
+				rq<string>(
+					node,
+					'eth_sendRawTransaction',
+					await from.signTransaction({
+						chainId: CHAIN_ID,
+						type: 'legacy',
+						nonce: n,
+						gas: 21_000n,
+						gasPrice,
+						to: SINK,
+						value: 1n,
+					}),
+				);
+			const cap = 10n * BASE_FEE;
+
+			// The middle of three, the first of another sender, and one after a gap.
+			const three = [
+				await priced(A, 0, cap, 15n),
+				await priced(A, 1, cap, 15n),
+				await priced(A, 2, cap, 15n),
+			];
+			const price = await legacy(B, 0, cap);
+			const gap = await priced(C, 4, cap, 0n);
+			const waiting = {
+				first: await at(three[0]),
+				legacy: await at(price),
+				gap: await at(gap),
+				receipt: await rq(node, 'eth_getTransactionReceipt', three[0]),
+				upper: (await at(three[0].toUpperCase().replace('0X', '0x')))?.hash,
+			};
+			const count = () =>
+				rq(node, 'eth_getTransactionCount', A.address, 'pending');
+			const counts = [await count()];
+			// 10% of both, rounded up: 16.5 is 17.
+			const raised = (11n * cap) / 10n;
+			const refused = {
+				same: await failure(priced(A, 1, cap, 15n, 2n)),
+				oneWei: await failure(priced(A, 1, cap + 1n, 16n)),
+				capShort: await failure(priced(A, 1, raised - 1n, 17n)),
+				tipShort: await failure(priced(A, 1, raised, 16n)),
+				legacyShort: await failure(legacy(B, 0, raised - 1n)),
+				// A price is a tip too.
+				legacyTip: await failure(priced(B, 0, raised, raised - 1n)),
+				// `manual` mining says it at `mine()`.
+				...(type === 'interval' && {
+					unaffordable: await failure(priced(A, 1, raised, 17n, 1000n * ETHER)),
+				}),
+			};
+			const kept = (await at(three[1]))?.hash === three[1];
+			const id = await rq(node, 'evm_snapshot');
+			const middle = await priced(A, 1, raised, 17n, 5n);
+			const other = await priced(B, 0, raised, raised);
+			const later = await priced(C, 4, raised, 0n);
+			counts.push(await count());
+			const replaced = {
+				first: [await at(three[1]), await at(price), await at(gap)],
+				by: [
+					(await at(middle))?.value,
+					(await at(other))?.type,
+					(await at(later))?.nonce,
+				],
+			};
+			// The second replacement is measured against the first.
+			const again = await failure(priced(A, 1, raised, 17n, 6n));
+			await rq(node, 'evm_revert', id);
+			const reverted = [
+				(await at(three[1]))?.hash === three[1],
+				await at(middle),
+			];
+			const final = await priced(A, 1, raised, 17n, 5n);
+			// Sent again, it is the one that waits, once.
+			const twice = (await priced(A, 1, raised, 17n, 5n)) === final;
+			if (type === 'manual') await rq(node, 'evm_setNonce', C.address, '0x4');
+			await mine();
+			const mined = {
+				three: [
+					await minedIn(node, three[0]),
+					await minedIn(node, three[1]),
+					await minedIn(node, final),
+					await minedIn(node, three[2]),
+				],
+				value: await rq(node, 'eth_getBalance', SINK, 'latest'),
+				block: (await at(final)).blockNumber,
+				order: (await rq(node, 'eth_getBlockByNumber', 'latest', false))
+					.transactions[1],
+			};
+			out[type] = {
+				hashes: {three, price, gap, final},
+				senders: {A: A.address, B: B.address},
+				waiting,
+				counts,
+				refused,
+				kept,
+				replaced,
+				again,
+				reverted,
+				twice,
+				mined,
+			};
+		} finally {
+			await node.dispose();
+		}
+	}
+	out.money = await replacedMoney(makeEngine);
+	return out;
+}
+
+/** The replacement is paid for by what waits before its place, and by what it frees. */
+async function replacedMoney(makeEngine: EngineFactory | undefined) {
+	const node = await nodeWith(makeEngine, 'interval');
+	try {
+		const higher = (nonce: number, value: bigint) =>
+			POOR.signTransaction({
+				chainId: CHAIN_ID,
+				type: 'eip1559',
+				nonce,
+				gas: 21_000n,
+				maxFeePerGas: 2n * BASE_FEE,
+				maxPriorityFeePerGas: 0n,
+				to: SINK,
+				value,
+			}).then((raw) => rq<string>(node, 'eth_sendRawTransaction', raw));
+		const fee = 21_000n * 2n * BASE_FEE;
+		await send(node, A, 0, POOR.address, 21_000n, ETHER);
+		await send(node, POOR, 0, SINK, 21_000n, ETHER / 2n);
+		const over = await failure(higher(0, ETHER - fee + 1n));
+		const whole = await higher(0, ETHER - fee);
+		await rq(node, 'evm_mine');
+		return {over, whole: await minedIn(node, whole)};
+	} finally {
+		await node.dispose();
+	}
+}
+
+/** `slot 0 += 1`, whoever calls. */
+const SAFE = '0x0000000000000000000000000000000000000444';
+const SAFE_CODE = '0x5f546001015f5500';
+/** Calls its caller back, and keeps whether that worked in slot 0. */
+const PING = '0x0000000000000000000000000000000000000555';
+const PING_CODE = '0x5f5f5f5f5f335af15f5500';
+/** Init code of a contract whose code is `0x00`, and one that destroys itself. */
+const DEPLOY = '0x60015ff3';
+const VANISH = '0x33ff';
+
+async function contractChecks(makeEngine: EngineFactory | undefined) {
+	const out: Record<string, any> = {};
+	for (const hardfork of ['cancun', 'osaka'] as const) {
+		const db = `contract-${hardfork}-${Math.random()}`;
+		const persistence = () => createIndexedDBPersistence({db});
+		const options = {
+			hardfork,
+			senderMode: 'trusted',
+			computeStateRoot: true,
+			stateHistory: {blocks: 8},
+			genesisTimestamp: 1_700_000_000n,
+			initialState: {
+				[SAFE]: {code: SAFE_CODE, balance: ETHER, nonce: 1n},
+				[PING]: {code: PING_CODE},
+			},
+		} as NodeOptions;
+		const node = await nodeWith(makeEngine, 'interval', {
+			...options,
+			persistence: persistence(),
+		});
+		let head: string;
+		try {
+			// Signed by a key that is not the contract's: there is none.
+			const as = async (
+				nonce: number,
+				to: string | undefined,
+				value = 0n,
+				data: `0x${string}` = '0x',
+			) =>
+				rq<string>(
+					node,
+					'evm_sendRawTransactionAs',
+					await POOR.signTransaction({
+						chainId: CHAIN_ID,
+						type: 'eip1559',
+						nonce,
+						gas: 200_000n,
+						maxFeePerGas: BASE_FEE,
+						maxPriorityFeePerGas: 0n,
+						to: to as `0x${string}` | undefined,
+						value,
+						data,
+					}),
+					SAFE,
+				);
+			const hashes = [
+				await as(1, SINK, 7n),
+				await as(2, PING),
+				await as(3, undefined, 0n, DEPLOY),
+				await as(4, undefined, 3n, VANISH),
+				await as(5, SAFE, 1n),
+			];
+			await rq(node, 'evm_mine');
+			const receipts = [];
+			for (const hash of hashes)
+				receipts.push(await rq(node, 'eth_getTransactionReceipt', hash));
+			const slot = (address: string, block = 'latest') =>
+				rq(node, 'eth_getStorageAt', address, '0x0', block);
+			out[hardfork] = {
+				status: receipts.map((r) => r?.status),
+				from: receipts.map((r) => r?.from),
+				gasUsed: receipts.map((r) => Number(r?.gasUsed)),
+				created: await rq(
+					node,
+					'eth_getCode',
+					receipts[2]?.contractAddress,
+					'latest',
+				),
+				safe: [await slot(SAFE, '0x0'), await slot(SAFE)],
+				ping: await slot(PING),
+				code: await rq(node, 'eth_getCode', SAFE, 'latest'),
+				nonce: await rq(node, 'eth_getTransactionCount', SAFE, 'latest'),
+				balance: await rq(node, 'eth_getBalance', SAFE, 'latest'),
+				root: await node.getStateRoot(),
+			};
+			head = (await rq(node, 'eth_getBlockByNumber', 'latest', false)).hash;
+		} finally {
+			await node.dispose();
+		}
+		// The log replays it, which judges its sender again.
+		const again = await nodeWith(makeEngine, 'interval', {
+			...options,
+			persistence: persistence(),
+		});
+		try {
+			out[hardfork].reloaded =
+				(await rq(again, 'eth_getBlockByNumber', 'latest', false)).hash ===
+				head;
+		} finally {
+			await again.dispose();
+		}
+	}
+	return out;
 }
 
 /** A wallet estimates first, and is told the same there. */
@@ -543,6 +812,8 @@ export async function runQueuedTransactionChecks(
 		refused: await refusedChecks(m),
 		affordable: await affordableChecks(m),
 		value: await valueChecks(m),
+		waiting: await waitingChecks(m),
+		contract: await contractChecks(m),
 		sync: await syncChecks(m),
 		snapshot: await snapshotChecks(m),
 		manual: await manualChecks(m),

@@ -590,10 +590,17 @@ export function createWasmEngine(
 			// Same split as the read half makes for a CREATE-shaped estimate, and for the
 			// same reason. BOTH entry points commit and check the nonce by default, which
 			// is why neither is mentioned in `options`.
+			// AN IMPERSONATED CONTRACT is the one exception to "nothing else" above. The
+			// binding does not commit with EIP-3607 off, so the transaction is executed
+			// without committing and the store applies what it changed. Every other rule
+			// of a transaction is still checked, the nonce included.
+			const sent: ExecuteOptions = request.allowContractSender
+				? {...options, commit: false, disableEip3607: true}
+				: options;
 			const outcome =
 				tx.to === undefined
-					? evm.create(options)
-					: evm.transact({...options, to: tx.to.bytes});
+					? evm.create(sent)
+					: evm.transact({...sent, to: tx.to.bytes});
 
 			// A TRANSACTION THAT NEVER RAN IS NOT A RECEIPT. revm reports an invalid
 			// transaction as an OUTCOME (`status: 'validation-error'`, zero gas, nothing
@@ -619,6 +626,8 @@ export function createWasmEngine(
 						`${outcome.error ?? `${name} reported no reason`}`,
 				);
 			}
+
+			if (request.allowContractSender) store.apply(outcome.stateChanges!);
 
 			const created = createdAddressOf(outcome, tx, sender);
 			return {

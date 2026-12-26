@@ -23,7 +23,7 @@
  */
 import {runTx, type VM} from '@ethereumjs/vm';
 import type {StateManagerInterface} from '@ethereumjs/common';
-import {equalsBytes, type Address} from '@ethereumjs/util';
+import {equalsBytes, KECCAK256_NULL, type Address} from '@ethereumjs/util';
 import type {Message} from '@ethereumjs/evm';
 import type {TypedTransaction} from '@ethereumjs/tx';
 import type {
@@ -175,17 +175,20 @@ export function createEthereumjsEngine(deps: {
 			// A transaction refused before execution (an unaffordable fee or value, a bad
 			// nonce) THROWS out of `runTx` before `runCall`, so it reaches no listener and
 			// needs none of the read path's top-level filtering below.
+			const run = () =>
+				runTx(vm, {
+					// THE SEAM'S SENDER, PINNED FOR `runTx`. See {@link asSender}: this
+					// engine executes on behalf of `request.sender` and derives nothing.
+					tx: asSender(request.tx, request.sender),
+					block: request.block,
+					skipHardForkValidation: true,
+				});
 			const {result: res, recordedCalls} = await recordCallsDuring(
 				evm,
 				request.recordCallsTo,
-				() =>
-					runTx(vm, {
-						// THE SEAM'S SENDER, PINNED FOR `runTx`. See {@link asSender}: this
-						// engine executes on behalf of `request.sender` and derives nothing.
-						tx: asSender(request.tx, request.sender),
-						block: request.block,
-						skipHardForkValidation: true,
-					}),
+				request.allowContractSender
+					? () => sentByContract(stateManager, request.sender, run)
+					: run,
 			);
 			return {
 				...(recordedCalls === undefined ? {} : {recordedCalls}),
@@ -277,6 +280,45 @@ async function recordCallsDuring<T>(
 		return {result: await execute(), recordedCalls};
 	} finally {
 		events.off('beforeMessage', listener);
+	}
+}
+
+/**
+ * Run a transaction whose sender holds code. `runTx` has no switch for EIP-3607: it
+ * reads the sender's account once, and refuses it when its code hash is not the empty
+ * one. So the account it is handed says "no code" the first time it is asked, and the
+ * truth from then on, since `runTx` writes that same object back with the new balance
+ * and nonce. The state is never touched, so the sender's code runs when it is called.
+ *
+ * If a later `runTx` reads it in another order, the transaction is refused and nothing
+ * runs (`test/helpers/contract-sender.ts` would say so).
+ */
+async function sentByContract<T>(
+	stateManager: StateManagerInterface,
+	sender: Address,
+	run: () => Promise<T>,
+): Promise<T> {
+	const {getAccount} = stateManager;
+	const restore = () => {
+		stateManager.getAccount = getAccount;
+	};
+	stateManager.getAccount = async (address) => {
+		const account = await getAccount.call(stateManager, address);
+		if (account === undefined || !address.equals(sender)) return account;
+		restore();
+		const {codeHash} = account;
+		return Object.defineProperty(account, 'codeHash', {
+			configurable: true,
+			get() {
+				Object.defineProperty(account, 'codeHash', {value: codeHash});
+				return KECCAK256_NULL;
+			},
+		});
+	};
+	try {
+		return await run();
+	} finally {
+		restore();
 	}
 }
 
