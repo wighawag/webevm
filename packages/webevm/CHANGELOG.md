@@ -1,5 +1,17 @@
 # embedded-eth-node
 
+## 0.17.0
+
+### Minor Changes
+
+- 15b963a: **Behaviour change:** `eth_estimateGas` with no block or with `pending`, and `eth_fillTransaction`, measure the gas limit in the next block (its number, and the time it would have if it were mined now, `evm_setNextBlockTimestamp` and the other time cheats included) instead of the last one, as anvil and Hardhat do. Pass `latest` for the last block. `eth_call` does not change.
+
+  When nothing sets that time, the limit is also tried in a block a second later, or in the one the interval timer will mine, and raised if it does not hold there. A contract whose cost follows the clock used to get too low a limit now and then, and its transaction ran out of gas. This costs one more execution per estimate, and a second search when the limit has to be raised. A transaction sent later than that can still need more.
+
+- 15b963a: `eth_getTransactionByHash`, and blocks with full transactions, report a transaction whole, as other nodes do: `r`, `s` and `v`, `accessList` but for a legacy one, and `authorizationList` for a type 4. ethers stopped on a transaction without `r`. There is no `yParity`, as on Hardhat: `v` says it, and ethers 6.0 to 6.6 throws when it gets both. A chain saved by an earlier webevm answers the same, with nothing to convert.
+
+  **Behaviour change:** `gasPrice` was `null` for a transaction with `maxFeePerGas`. It is now what the transaction paid per gas, or `maxFeePerGas` while it waits for its block. `chainId` is the one the transaction was signed for, so a legacy one signed for none no longer reports any.
+
 ## 0.16.0
 
 ### Minor Changes
