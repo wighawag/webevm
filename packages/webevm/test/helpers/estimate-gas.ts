@@ -44,9 +44,9 @@
  *     inside the frame.
  *   * `probeCounts` / `searchCost` — THE COST. Every probe is a full execution of
  *     the request in a browser tab, so it is pinned at the seam, both ways.
- *     Against a stub engine that always succeeds, an estimate costs exactly TWO
- *     engine calls (the upper bound, and the one that confirms consumption is a
- *     workable limit). Against a stub that reproduces a 63/64 shortfall with
+ *     Against a stub engine that always succeeds, an estimate costs exactly THREE
+ *     engine calls (the upper bound, the one that confirms consumption is a workable
+ *     limit, and the one that confirms it in a block a second later). Against a stub that reproduces a 63/64 shortfall with
  *     ARITHMETIC — succeeding only above a known threshold — the full search costs
  *     a pinned number of calls and lands on that threshold EXACTLY. That second
  *     one is the number a future change could silently double, and it is the only
@@ -292,8 +292,8 @@ export async function runEstimateGasChecks(): Promise<Record<string, unknown>> {
 
 	// ---------- 6) the cost of the common case, counted at the seam ------------
 	// A stub engine that always succeeds with a fixed EXECUTION gas: the estimate
-	// must cost TWO calls (the upper bound, then the confirmation that consumption
-	// is workable) and must equal intrinsic + that gas exactly.
+	// must cost THREE calls (the upper bound, the confirmation that consumption is
+	// workable, and that it still is a second later) and must equal intrinsic + that gas exactly.
 	let calls = 0;
 	const stub: Engine = {
 		id: 'estimate-probe-counter',

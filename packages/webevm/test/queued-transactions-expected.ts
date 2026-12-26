@@ -38,11 +38,29 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 		expect(n.next).toEqual(Array(3).fill([1_800_000_001, 2]));
 		expect(n.same).toBe(true);
 		// The head, for who names it, and for every call.
-		expect(n.head).toEqual(Array(4).fill([1_700_000_100, 1]));
+		expect(n.head).toEqual(Array(5).fill([1_700_000_100, 1]));
 		expect(n.clock).toEqual({default: 43_111, latest: 23_312});
 		expect(n.untouched).toBe(true);
+		expect(n.reverted).toBe(true);
 		expect(n.mined).toBe(true);
 		expect(n.status).toBe('0x1');
+	}
+
+	for (const type of ['auto', 'manual', 'interval']) {
+		const l = c.later[type];
+		// At any second for a node that mines at once or on demand. The timer here fires an
+		// hour from now, in a second of the same parity as this one.
+		if (type !== 'interval')
+			for (const limit of l.everySecond) expect(limit, type).toBe(43_111);
+		// The timer's block is after the change, and the others' is not.
+		expect(l.writes, type).toBeGreaterThan(
+			type === 'interval' ? 43_000 : 23_000,
+		);
+		if (type !== 'interval') expect(l.writes).toBeLessThan(24_000);
+		expect(l.writesLatest).toBeLessThan(24_000);
+		// It only ever raises a limit: what works now is not refused for later.
+		expect(l.reverts).toBeLessThan(22_000);
+		expect(l.set).toBeLessThan(24_000);
 	}
 
 	const i = c.interval;

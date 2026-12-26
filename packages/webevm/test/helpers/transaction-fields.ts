@@ -193,16 +193,17 @@ export async function runTransactionFieldChecks(
 		await node.dispose();
 	}
 
-	// A chain webevm 0.10.0 saved.
+	// A chain webevm 0.10.0 saved, and the same loaded by a node of another chain id,
+	// which `loadState` allows.
 	const saved = release0100Dump as unknown as SerializedState;
-	const old = await createNode({
-		chainId: saved.chainId,
-		hardfork: saved.hardfork as 'cancun',
-		engine: await engine(),
-	});
-	try {
+	out.saved = [];
+	for (const chainId of [saved.chainId, 1337]) {
+		const old = await createNode({
+			chainId,
+			hardfork: saved.hardfork as 'cancun',
+			engine: await engine(),
+		});
 		await old.loadState(saved);
-		out.saved = [];
 		for (const hash of Object.keys(saved.transactions)) {
 			const answer = await rq(old, 'eth_getTransactionByHash', hash);
 			out.saved.push({
@@ -212,7 +213,6 @@ export async function runTransactionFieldChecks(
 					(await rq(old, 'eth_getTransactionReceipt', hash)).effectiveGasPrice,
 			});
 		}
-	} finally {
 		await old.dispose();
 	}
 	return out;

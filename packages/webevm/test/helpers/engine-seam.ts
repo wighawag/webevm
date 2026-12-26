@@ -12,7 +12,7 @@
  *      the NODE adds intrinsic gas. It now SEARCHES for the smallest workable
  *      gas limit rather than reporting consumption, so what is pinned here is
  *      both the answer (unchanged for a request that succeeds at consumption)
- *      and its COST at the seam: two engine calls, not one.
+ *      and its COST at the seam: three engine calls, not one.
  *   4. A reverting engine result still surfaces as a real execution-reverted
  *      JSON-RPC error (code 3) carrying the return data.
  *   5. THERE IS NO SECOND EVM. `call` and `transact` are two operations on ONE
@@ -241,9 +241,9 @@ export async function runEngineSeamChecks() {
 	// THE THREE READ-PATH CALLERS, AND WHAT EACH COSTS AT THE SEAM. `eth_call` is
 	// one call; the two that answer with a gas LIMIT are a SEARCH (see
 	// `estimateGas` in src/node.ts), so each costs the run at the upper bound plus
-	// the probe that confirms the measured consumption is a workable limit — two
-	// apiece against a stub that always succeeds, which is the short-circuited
-	// common case. 1 + 2 + 2.
+	// the probe that confirms the measured consumption is a workable limit, and the one
+	// that confirms it a second later: three apiece against a stub that always succeeds,
+	// which is the short-circuited common case. 1 + 3 + 3.
 	out.stubCallsSeen = seen.length;
 
 	// 5) reads and transactions are TWO OPERATIONS ON ONE ENGINE: mining a signed tx

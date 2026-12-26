@@ -114,10 +114,11 @@ test('eth_estimateGas returns the smallest gas LIMIT that works, not the gas con
 
 	// 5) THE COST, at the seam. A search is only affordable in a browser tab if the
 	// common case does not pay for it: against an engine that always succeeds, ONE
-	// estimate is TWO engine calls — the run at the upper bound, and the probe that
-	// confirms consumption is a workable limit — and the answer is still exactly
+	// estimate is THREE engine calls: the run at the upper bound, the probe that
+	// confirms consumption is a workable limit, and the one that confirms it in a block
+	// that comes a second later. The answer is still exactly
 	// intrinsic + the execution gas the engine reported.
-	expect(c.probeCounts.callsForOneEstimate).toBe(2);
+	expect(c.probeCounts.callsForOneEstimate).toBe(3);
 	expect(c.probeCounts.estimate).toBe(c.probeCounts.estimateExpected);
 
 	// ...and the case that DOES search, against an engine whose 63/64 shortfall is
@@ -130,7 +131,7 @@ test('eth_estimateGas returns the smallest gas LIMIT that works, not the gas con
 	expect(BigInt(c.searchCost.answer)).toBeGreaterThan(
 		BigInt(c.searchCost.consumption),
 	);
-	expect(c.searchCost.callsForOneEstimate).toBe(15);
+	expect(c.searchCost.callsForOneEstimate).toBe(16);
 
 	await h.dispose();
 });

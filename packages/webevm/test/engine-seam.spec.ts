@@ -56,11 +56,12 @@ test('engine seam (default @ethereumjs/evm, injected engine, reads and transacti
 	// engine EXECUTION gas + node intrinsic gas
 	expect(c.stubEstimate).toBe(c.stubEstimateExpected);
 	expect(c.stubFilledGas).toBe(c.stubEstimateExpected);
-	// eth_call (1) + eth_estimateGas (2) + eth_fillTransaction (2) = five engine
+	// eth_call (1) + eth_estimateGas (3) + eth_fillTransaction (3) = seven engine
 	// calls. The two methods that answer with a gas LIMIT search for it: one run at
-	// the upper bound, then one probe confirming that what the request consumed is
-	// itself a workable limit — which it is here, so neither pays for a bisection.
-	expect(c.stubCallsSeen).toBe(5);
+	// the upper bound, one probe confirming that what the request consumed is itself a
+	// workable limit, which it is here, so neither pays for a bisection, and one
+	// confirming it in a block a second later.
+	expect(c.stubCallsSeen).toBe(7);
 
 	// reads and transactions are TWO OPERATIONS ON ONE ENGINE: mining the tx added
 	// no `call`, went to this engine's own `transact`, and — because that `transact`

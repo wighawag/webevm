@@ -22,12 +22,13 @@ export function assertTransactionFields(c: Record<string, any>) {
 				expect(answer[field], `${field} of ${name}`).toMatch(
 					/^0x(0|[1-9a-f][0-9a-f]*)$/,
 				);
-			// A legacy one has no parity, no list, and a chain only if it signed for one.
+			// ethers 6.0 to 6.6 throws on an answer with both.
+			expect(answer).not.toHaveProperty('yParity');
+			// A legacy one has no list, and a chain only if it signed for one.
 			if (type === '0x0') {
-				expect(answer).not.toHaveProperty('yParity');
 				expect(answer).not.toHaveProperty('accessList');
 			} else {
-				expect(answer.yParity).toBe(answer.v);
+				expect(['0x0', '0x1']).toContain(answer.v);
 				expect(answer.accessList).toHaveLength(
 					['accessList', 'feeMarket'].includes(name) ? 1 : 0,
 				);

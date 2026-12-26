@@ -224,6 +224,10 @@ async function nextBlockChecks(makeEngine: EngineFactory | undefined) {
 			const head = {
 				latest: await seen('eth_estimateGas', 'latest'),
 				number: await seen('eth_estimateGas', '0x1'),
+				hash: await seen(
+					'eth_estimateGas',
+					(await rq(node, 'eth_getBlockByNumber', '0x1', false)).hash,
+				),
 				call: await seen('eth_call'),
 				callPending: await seen('eth_call', 'pending'),
 			};
@@ -234,6 +238,12 @@ async function nextBlockChecks(makeEngine: EngineFactory | undefined) {
 				),
 			};
 			const untouched = (await node.getStateRoot()) === root;
+			// What a revert takes back is not in the next block.
+			const id = await rq(node, 'evm_snapshot');
+			await rq(node, 'evm_setNextBlockTimestamp', 1_900_000_000);
+			await mine();
+			await rq(node, 'evm_revert', id);
+			const reverted = (await seen('eth_estimateGas')) === next.default;
 			// The block that is mined is the one that was seen.
 			const raw = await A.signTransaction({
 				chainId: CHAIN_ID,
@@ -269,9 +279,63 @@ async function nextBlockChecks(makeEngine: EngineFactory | undefined) {
 				head: Object.values(head).map((data) => [time(data), number(data)]),
 				clock,
 				untouched,
+				reverted,
 				mined: stored === keccak256(next.default as `0x${string}`),
 				status,
 			};
+		} finally {
+			await node.dispose();
+		}
+	}
+	return out;
+}
+
+/** Behaves otherwise once the block's time is over `time`: writes a slot, or reverts. */
+const after = (time: number, what: 'writes' | 'reverts') =>
+	'0x63' +
+	time.toString(16).padStart(8, '0') +
+	'4211' +
+	(what === 'writes' ? '5f5500' : '600a57005b5f5ffd');
+
+/** The clock is the machine's here, as on a node somebody uses. */
+async function laterChecks(makeEngine: EngineFactory | undefined) {
+	const now = Math.floor(Date.now() / 1000);
+	const [WRITES, REVERTS_THEN] = [0xbbb, 0xccc].map(
+		(n) => `0x${n.toString(16).padStart(40, '0')}`,
+	);
+	const out: Record<string, any> = {};
+	for (const type of ['auto', 'manual', 'interval'] as const) {
+		const engine = makeEngine ? await makeEngine() : undefined;
+		const node = await nodeWith(undefined, type, {
+			...(engine && {engine}),
+			blockEnv: undefined,
+			initialState: {
+				[CLOCK]: {code: CLOCK_CODE},
+				[WRITES]: {code: after(now + 1800, 'writes')},
+				[REVERTS_THEN]: {code: after(now + 1800, 'reverts')},
+			},
+		});
+		try {
+			const estimate = async (to: string, ...block: unknown[]) =>
+				Number(
+					await rq(node, 'eth_estimateGas', {from: A.address, to}, ...block),
+				);
+			// One second of two is odd, so one of the two blocks it allows for is.
+			const everySecond = [await estimate(CLOCK)];
+			if (type === 'auto')
+				for (const wait of [350, 350, 350]) {
+					await new Promise((r) => setTimeout(r, wait));
+					everySecond.push(await estimate(CLOCK));
+				}
+			out[type] = {
+				everySecond,
+				writes: await estimate(WRITES),
+				writesLatest: await estimate(WRITES, 'latest'),
+				reverts: await estimate(REVERTS_THEN),
+			};
+			// With its time set, the block is known, and the limit is exact.
+			await rq(node, 'evm_setNextBlockTimestamp', (now + 100) * 2);
+			out[type].set = await estimate(CLOCK);
 		} finally {
 			await node.dispose();
 		}
@@ -1015,6 +1079,7 @@ export async function runQueuedTransactionChecks(
 		engineId,
 		estimate: await estimateChecks(m),
 		nextBlock: await nextBlockChecks(m),
+		later: await laterChecks(m),
 		interval: await intervalChecks(m),
 		refused: await refusedChecks(m),
 		affordable: await affordableChecks(m),
