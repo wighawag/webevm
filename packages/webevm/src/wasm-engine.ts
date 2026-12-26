@@ -391,7 +391,8 @@ export function createWasmEngine(
 				//                       never enforced it, so without this the two
 				//                       engines disagree about whether the call runs.
 				//
-				// THEY BELONG TO THIS METHOD AND TO NOTHING ELSE. `revm-wasm` REFUSES to
+				// THEY BELONG TO THIS METHOD AND TO NOTHING ELSE (but `disableEip3607`, for an
+				// impersonated contract: see `transact`). `revm-wasm` REFUSES to
 				// combine any of them with committing (a committed transaction from a
 				// contract address is one the chain would reject), so `transact` below must
 				// not reach for them — and a `commit:false` simulation that copied this

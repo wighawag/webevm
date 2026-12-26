@@ -2387,8 +2387,8 @@ export async function createNodeWithInternals(
 		throw new RpcError(
 			-32000,
 			`sender not an eoa: address ${sender.toString()} holds code, and EIP-3607 ` +
-				`lets no account with code send a transaction signed with its key. Only an ` +
-				`impersonated one, whose key nobody holds, may send.`,
+				`lets no contract send a transaction signed with its key. Only one that its ` +
+				`sender did not sign (impersonation) may.`,
 		);
 	}
 
@@ -2579,7 +2579,11 @@ export async function createNodeWithInternals(
 				refusals.delete(submitted); // from a block an `evm_revert` took back
 				await mineBlock();
 				// Interval mining leaves out what cannot run, and this caller hears why.
-				if (refusals.has(submitted)) throw refusals.get(submitted);
+				if (refusals.has(submitted)) {
+					// The one it replaced was accepted: it is for the next block to judge.
+					if (first !== undefined && !again) pending.unshift(first);
+					throw refusals.get(submitted);
+				}
 				const waits = pending.indexOf(submitted);
 				if (waits !== -1) {
 					// What waited before this call still waits: this one, sent again, or the one

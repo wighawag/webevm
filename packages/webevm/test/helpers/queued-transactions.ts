@@ -569,11 +569,11 @@ const PING = '0x0000000000000000000000000000000000000555';
 const PING_CODE = '0x5f5f5f5f5f335af15f5500';
 /** Init code of a contract whose code is `0x00`, and one that destroys itself. */
 const DEPLOY = '0x60015ff3';
+const VANISH = '0x33ff';
 /** Reverts at once. */
 const REVERTS = '0x0000000000000000000000000000000000000666';
 /** Delegates its code to SAFE (EIP-7702). */
 const DELEGATED = '0x0000000000000000000000000000000000000777';
-const VANISH = '0x33ff';
 
 async function contractChecks(makeEngine: EngineFactory | undefined) {
 	const out: Record<string, any> = {};
@@ -735,7 +735,47 @@ async function syncOverWaiting(node: SlimNode) {
 	const back =
 		(await rq(node, 'eth_getBalance', C.address, 'latest')) === balance;
 	const again = (await sync(raw)).message === hash;
-	return {over: {ahead, kept, dropped, back, again}};
+	// Affordable alone, and not after what waits before it: it is dropped, and the one it
+	// replaced is mined in the next block.
+	const priced = async (nonce: number, value: bigint, cap: bigint) =>
+		C.signTransaction({
+			chainId: CHAIN_ID,
+			type: 'eip1559',
+			nonce,
+			gas: 21_000n,
+			maxFeePerGas: cap,
+			maxPriorityFeePerGas: 0n,
+			to: SINK,
+			value,
+		});
+	const wait = async (nonce: number, value: bigint) =>
+		rq<string>(
+			node,
+			'eth_sendRawTransaction',
+			await priced(nonce, value, BASE_FEE),
+		);
+	await rq(node, 'evm_setBalance', C.address, '0x' + ETHER.toString(16));
+	const half = await wait(4, ETHER / 2n);
+	const less = await wait(5, (4n * ETHER) / 10n);
+	const more = await sync(await priced(5, (6n * ETHER) / 10n, 2n * BASE_FEE));
+	const stays = await known(less);
+	await rq(node, 'evm_mine');
+	const [first, second] = [
+		await minedIn(node, half),
+		await minedIn(node, less),
+	];
+	return {
+		over: {
+			ahead,
+			kept,
+			dropped,
+			back,
+			again,
+			more,
+			stays,
+			next: Number(second) - Number(first),
+		},
+	};
 }
 
 async function syncChecks(makeEngine: EngineFactory | undefined) {

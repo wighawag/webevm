@@ -36,7 +36,7 @@ With `--block-time`, a transaction waits for the next block, and one case is onl
 
 Until then `eth_getTransactionByHash` returns it without a block, and a wallet can speed it up or cancel it: a transaction with the same nonce replaces it when both its fees are at least 10% higher, and is refused (`replacement transaction underpriced`) when they are not. anvil accepts less, Hardhat and geth do not.
 
-An impersonated account may be a contract. A transaction signed by the key of an account that holds code is refused, as on a real network.
+An impersonated account may be a contract. A transaction signed by the key of an account that is a contract is refused, as on a real network.
 
 Ctrl-C, a closed terminal and a normal `kill` all stop it cleanly.
 

@@ -173,6 +173,9 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 	expect(c.sync.over.dropped).toBe(true);
 	expect(c.sync.over.back).toBe(true);
 	expect(c.sync.over.again).toBe(true);
+	expect(c.sync.over.more.message).toContain('insufficient funds');
+	expect(c.sync.over.stays).toBe(true);
+	expect(c.sync.over.next).toBe(1);
 
 	expect(c.snapshot).toEqual({mined: 2, taken: null, again: 2});
 	expect(c.manual.mine).toContain('nonce too high');
