@@ -748,6 +748,55 @@ test('a second run that something else stops does not hide the reason', async ()
 	expect(entries[0]).not.toHaveProperty('trace');
 });
 
+test('what a run with more gas fails with is not the reason, though it used as much', async () => {
+	let mined = (_: {hash: string}) => {};
+	const calls: string[] = [];
+	const tx = {
+		hash: '0x1',
+		from: '0x2',
+		to: '0x3',
+		input: '0x',
+		value: '0x0',
+		gas: '0x9c40',
+	};
+	const entries: LogEntry[] = [];
+	const {settled} = observe(
+		{
+			onNewHead: (listener: any) => ((mined = listener), () => {}),
+			onConsoleLog: () => () => {},
+		} as any,
+		async ({method, params}: any) => {
+			if (method === 'eth_getBlockByHash')
+				return {number: '0x1', hash: '0x4', transactions: [tx]};
+			if (method === 'eth_getTransactionReceipt')
+				return {
+					status: '0x0',
+					gasUsed: '0x7530',
+					contractAddress: null,
+					logs: [],
+				};
+			calls.push(params[0].gas);
+			// both used what the receipt says: only the second had the gas of the transaction
+			throw Object.assign(new Error('execution reverted'), {
+				code: 3,
+				data: calls.length > 1 ? '0xdeadbeef' : '0xbad00bad',
+				trace: {
+					frames: [{failure: 'revert', gasUsed: 9_000n}],
+					framesDropped: 0,
+					intrinsicGas: 21_000n,
+					gasUsed: 30_000n,
+				},
+			});
+		},
+		async (entry) => void entries.push(entry),
+	);
+	mined({hash: '0x4'});
+	await settled();
+	expect(calls).toEqual(['0x9c40', '0x4a38']);
+	expect(entries[0]).toMatchObject({revertData: '0xdeadbeef'});
+	expect(entries[0]).toHaveProperty('trace');
+});
+
 test('a broken build costs no line of the others', async () => {
 	const content = 'contract Refuser { function no() external { revert(); } }';
 	const {client, deploy, printed} = await start({

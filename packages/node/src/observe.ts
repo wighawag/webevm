@@ -189,9 +189,8 @@ export function observe(
 		const isSame = ({trace}: {trace?: FailureTrace}) =>
 			trace !== undefined && ranAsMined(trace, BigInt(gasUsed));
 		let last = (await runAgain(tx, blockHash, tx.gas)) ?? {};
-		if (isSame(last)) return last;
 		// A call has all of its gas to run with, a transaction what its data leaves. With more
-		// it may fail for another reason, which comes later.
+		// it may fail for another reason, which comes later, and happen to use as much.
 		const left = BigInt(tx.gas) - (last.trace?.intrinsicGas ?? 0n);
 		if (last.trace && left > 0n) {
 			const exact = await runAgain(tx, blockHash, `0x${left.toString(16)}`);
@@ -210,7 +209,9 @@ export function observe(
 			// The second run does not get what the lists make cheaper: with the gas the transaction had it can
 			// fail for want of it, and with more go further. Where they differ, neither tells.
 			const hasLists = tx.accessList?.length || tx.authorizationList?.length;
-			if (exact && !(ranOut && isAlone))
+			if (!exact || (ranOut && isAlone)) {
+				if (isSame(last)) return last;
+			} else
 				last = hasLists && exact.revertData !== last.revertData ? {} : exact;
 		}
 		// It used all its gas and the second run did not: what that one failed with is not why.
