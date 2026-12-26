@@ -144,12 +144,15 @@ export function observe(
 		return result;
 	};
 
-	/** What a mined transaction reverted with: see {@link TransactionEntry.revertData}. */
+	/**
+	 * What a mined transaction reverted with: see {@link TransactionEntry.revertData}. Nothing in it
+	 * when it does not fail, and `undefined` when it is not the contract that failed.
+	 */
 	async function runAgain(
 		tx: RpcTransaction,
 		blockHash: Hex,
 		gas: Hex,
-	): Promise<Pick<TransactionEntry, 'revertData' | 'trace'>> {
+	): Promise<Pick<TransactionEntry, 'revertData' | 'trace'> | undefined> {
 		const {from, to, input, value, accessList, authorizationList} = tx;
 		try {
 			await quietRequest({
@@ -173,7 +176,7 @@ export function observe(
 			// 3 is the code of a revert: any other failure says nothing about this one.
 			return code === 3 && typeof data === 'string'
 				? {revertData: data as Hex, trace: traceOf(error)}
-				: {};
+				: undefined;
 		}
 	}
 
@@ -185,14 +188,20 @@ export function observe(
 	): Promise<Pick<TransactionEntry, 'revertData' | 'trace'>> {
 		const isSame = ({trace}: {trace?: FailureTrace}) =>
 			trace !== undefined && ranAsMined(trace, BigInt(gasUsed));
-		let last = await runAgain(tx, blockHash, tx.gas);
+		let last = (await runAgain(tx, blockHash, tx.gas)) ?? {};
 		if (isSame(last)) return last;
 		// A call has all of its gas to run with, a transaction what its data leaves. With more
 		// it may fail for another reason, which comes later.
 		const left = BigInt(tx.gas) - (last.trace?.intrinsicGas ?? 0n);
 		if (last.trace && left > 0n) {
-			last = await runAgain(tx, blockHash, `0x${left.toString(16)}`);
-			if (isSame(last)) return last;
+			const exact = await runAgain(tx, blockHash, `0x${left.toString(16)}`);
+			if (exact && isSame(exact)) return exact;
+			// It ran out of gas the transaction had left, which paid less for what its access
+			// list names: it says nothing, and what the first run failed with stands.
+			const ranOut =
+				exact?.trace?.gasUsed === BigInt(tx.gas) &&
+				BigInt(gasUsed) < BigInt(tx.gas);
+			if (exact && !ranOut) last = exact;
 		}
 		// It used all its gas and the second run did not: what that one failed with is not why.
 		if (

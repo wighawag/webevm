@@ -22,6 +22,7 @@ import type {
 	StartNodeOptions,
 } from '../src/index.js';
 import {startNode} from '../src/index.js';
+import {observe} from '../src/observe.js';
 import {
 	endless,
 	loggingHi,
@@ -602,6 +603,74 @@ test('a reason is kept when the limit is just what the data is charged', async (
 	await expect.poll(() => printed.length).toBe(2);
 	expect(printed[1]).toContain('gas used 141000 of 141000');
 	expect(printed[1]).toContain('reverted with 0xdeadbeef');
+});
+
+test('a reason is kept when an access list left the transaction just enough gas', async () => {
+	const {wallet, deploy, printed} = await start();
+	// reads slots 0 and 1, then REVERT(28, 4). The list makes the reads 4,000 cheaper, in the transaction only.
+	const to = await deploy(
+		'0x6013600a5f3960135ff35f54506001545063deadbeef5f526004601cfd',
+	);
+	const slot = (n: number) => `0x${String(n).padStart(64, '0')}` as const;
+	await wallet.sendTransaction({
+		to,
+		gas: 28_000n,
+		accessList: [{address: to, storageKeys: [slot(0), slot(1)]}],
+	});
+	await expect.poll(() => printed.length).toBe(2);
+	expect(printed[1]).toContain('FAILED transaction');
+	expect(printed[1]).not.toContain('gas used 28000 of');
+	expect(printed[1]).toContain('reverted with 0xdeadbeef');
+});
+
+test('a second run that something else stops does not hide the reason', async () => {
+	let mined = (_: {hash: string}) => {};
+	const calls: string[] = [];
+	const tx = {
+		hash: '0x1',
+		from: '0x2',
+		to: '0x3',
+		input: '0x',
+		value: '0x0',
+		gas: '0x9c40',
+	};
+	const entries: LogEntry[] = [];
+	const {settled} = observe(
+		{
+			onNewHead: (listener: any) => ((mined = listener), () => {}),
+			onConsoleLog: () => () => {},
+		} as any,
+		async ({method, params}: any) => {
+			if (method === 'eth_getBlockByHash')
+				return {number: '0x1', hash: '0x4', transactions: [tx]};
+			if (method === 'eth_getTransactionReceipt')
+				return {
+					status: '0x0',
+					gasUsed: '0x7530',
+					contractAddress: null,
+					logs: [],
+				};
+			calls.push(params[0].gas);
+			if (calls.length > 1)
+				throw Object.assign(new Error('header not found'), {code: -32000});
+			throw Object.assign(new Error('execution reverted'), {
+				code: 3,
+				data: '0xdeadbeef',
+				trace: {
+					frames: [{failure: 'revert', gasUsed: 10_000n}],
+					framesDropped: 0,
+					intrinsicGas: 21_000n,
+					gasUsed: 31_000n,
+				},
+			});
+		},
+		async (entry) => void entries.push(entry),
+	);
+	mined({hash: '0x4'});
+	await settled();
+	expect(calls).toEqual(['0x9c40', '0x4a38']);
+	expect(entries[0]).toMatchObject({revertData: '0xdeadbeef'});
+	expect(entries[0]).not.toHaveProperty('trace');
 });
 
 test('a broken build costs no line of the others', async () => {
