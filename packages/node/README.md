@@ -85,11 +85,11 @@ The records say nothing of an `evm_revert`: a contract deployed at the address o
 
 An error is looked for in the contract that was called, then in every known one, since it may come from a contract further down the call. When several declare that code with another meaning, all are shown.
 
-For a mined transaction that failed, the node finds the revert data by running it again on the block that mined it.
+For a mined transaction that failed, the node finds the revert data by running it again on the block that mined it. When the transaction may have run out of gas, the log says no more than that, and when it has an access list or authorizations and running it again does not tell why it failed, it gives no reason.
 
 ### Why and where a call failed
 
-A failure that comes with no data gets the reason, when what ran shows it: a function that does not exist, an address without code, value sent to a function that takes none, no gas left. One that went through several contracts shows them, innermost first, by name with `--deployments`.
+A failure that comes with no data gets the reason, when what ran shows it: an address without code, value sent to a function that takes none, no gas left. To say that a function does not exist, the node needs the contract's build, which the hook below gives. One that went through several contracts shows them, innermost first, by name with `--deployments`.
 
 In a project compiled with [forge](https://getfoundry.sh), with [`@rocketh/forge`](https://rocketh.dev) installed, the log also has the Solidity lines. Run it in the folder of `foundry.toml`:
 
