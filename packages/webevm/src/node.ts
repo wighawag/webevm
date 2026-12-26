@@ -127,6 +127,8 @@ import type {
 	ConsoleLogEntry,
 	ConsoleLogTransactionEntry,
 } from './console-log.js';
+// TYPE-ONLY for the same reason (ADR 0023).
+import type {FailureTrace, FailureTracer} from './trace-failures.js';
 
 const ZERO_HASH = '0x' + '00'.repeat(32);
 
@@ -877,6 +879,11 @@ export async function createNodeWithInternals(
 	const hardfork = validateHardfork(options);
 	/** The injected console-log object, or `undefined`: console logging is off. */
 	const consoleLog = validateConsoleLog(options);
+	/** `error`, carrying what ran when a tracer said so: see {@link RpcError.trace}. */
+	const explaining = (error: RpcError, trace?: FailureTrace) =>
+		trace ? failureTracer!.attach(error, trace) : error;
+	/** The injected tracer, or `undefined`: a failed read is not run again. */
+	const failureTracer = options.traceFailures;
 	/** `recordCallsTo` for every request a console-logging node records, else unset. */
 	const consoleAddress =
 		consoleLog === undefined
@@ -1251,6 +1258,8 @@ export async function createNodeWithInternals(
 	// answered this node's reads and executed its transactions alike.
 	const engine: Engine =
 		options.engine ?? createEthereumjsEngine({vm, stateManager: sm});
+	// Before `connect`, so that a refused engine is bound to no node.
+	failureTracer?.check(engine);
 	await connectEngine(
 		engine,
 		{
@@ -3444,7 +3453,10 @@ export async function createNodeWithInternals(
 		// on its TOP probe alone when `consoleLog({estimateGas: 'first'})` asked for
 		// it; never on any other probe (see {@link estimateGas}).
 		recordCallsTo?: Address,
-	): Promise<ReadCallResult> {
+		// Set where a failure of this read is the answer the caller gets, and so not on
+		// the probes of an estimate that are expected to fail.
+		explained = false,
+	): Promise<ReadCallResult & {trace?: FailureTrace}> {
 		const from = params.from
 			? createAddressFromString(params.from)
 			: createAddressFromString('0x0000000000000000000000000000000000000000');
@@ -3483,19 +3495,28 @@ export async function createNodeWithInternals(
 		// which for `eth_estimateGas` is a CAP on the limit rather than a budget.
 		const gasLimit =
 			budget ?? (params.gas ? BigInt(params.gas) : DEFAULT_READ_BUDGET);
-		refuseReadBelowTheFloor(
-			gasLimit + intrinsicGasOf(data, to === undefined, common),
-			data,
+		const intrinsic = intrinsicGasOf(data, to === undefined, common);
+		refuseReadBelowTheFloor(gasLimit + intrinsic, data);
+		const request = {from, to, data, value, gasLimit, block};
+		const result = await engine.call(
+			recordCallsTo === undefined ? request : {...request, recordCallsTo},
 		);
-		return engine.call({
-			from,
-			to,
-			data,
-			value,
-			gasLimit,
-			block,
-			...(recordCallsTo === undefined ? {} : {recordCallsTo}),
-		});
+		if (!explained || result.error === undefined || !failureTracer)
+			return result;
+		// RUN AGAIN, HERE: the state is still the one the read saw (a past block's, the
+		// overrides, the delegations), and no other request can come in between.
+		// `recordCallsTo` is left out, so `console.log` is not delivered twice.
+		return {
+			...result,
+			trace: await failureTracer.trace({
+				engine,
+				request,
+				result,
+				params,
+				common,
+				getCode: (address) => sm.getCode(createAddressFromString(hex(address))),
+			}),
+		};
 	}
 
 	/**
@@ -3828,8 +3849,11 @@ export async function createNodeWithInternals(
 			);
 		}
 
-		const probe = (limit: bigint, recordCallsTo?: Address) =>
-			evmCall(p, block, limit - overhead, recordCallsTo);
+		const probe = (
+			limit: bigint,
+			recordCallsTo?: Address,
+			explained?: boolean,
+		) => evmCall(p, block, limit - overhead, recordCallsTo, explained);
 		const answer = async (limit: bigint): Promise<bigint> => {
 			if (!later || !(await evmCall(p, later, limit - overhead)).error)
 				return limit;
@@ -3848,7 +3872,8 @@ export async function createNodeWithInternals(
 		// has returned and BEFORE either refusal below is thrown, so a reverting
 		// estimation still prints what it logged, as a reverting `eth_call` does.
 		const recorded = source && estimateConsoleAddress;
-		const top = await probe(cap, recorded);
+		// In `later` nobody is told of a failure, so nothing explains it.
+		const top = await probe(cap, recorded, source !== undefined);
 		if (source && recorded)
 			deliverConsoleLog(recordedCallsOf(top, source), (d) => ({
 				...d,
@@ -3882,19 +3907,22 @@ export async function createNodeWithInternals(
 				top.executionGasUsed >= budget &&
 				top.returnValue.length === 0
 			) {
-				throw new RpcError(
-					-32000,
-					`gas required exceeds allowance (${cap}): the transaction consumed the ENTIRE ` +
-						`allowance and still did not succeed, so it needs more gas than the allowance ` +
-						`permits (or it cannot succeed at all — an invalid opcode also spends everything). ` +
-						`Nothing reverted, so there is no revert reason to decode. ` +
-						(allowanceWasSupplied
-							? `The allowance is the \`gas\` you passed on the request; raise it or omit it.`
-							: allowanceIsTheTxCap
-								? `The allowance is EIP-7825's per-transaction gas cap, which this fork enforces on every transaction; no node option raises it. `
-								: `The allowance is this node's block gas limit, which is also the most a transaction ` +
-									`it mines may ask for; raise it with createNode({blockGasLimit: ...}). `) +
-						`The engine reported: ${String(top.error)}.`,
+				throw explaining(
+					new RpcError(
+						-32000,
+						`gas required exceeds allowance (${cap}): the transaction consumed the ENTIRE ` +
+							`allowance and still did not succeed, so it needs more gas than the allowance ` +
+							`permits (or it cannot succeed at all — an invalid opcode also spends everything). ` +
+							`Nothing reverted, so there is no revert reason to decode. ` +
+							(allowanceWasSupplied
+								? `The allowance is the \`gas\` you passed on the request; raise it or omit it.`
+								: allowanceIsTheTxCap
+									? `The allowance is EIP-7825's per-transaction gas cap, which this fork enforces on every transaction; no node option raises it. `
+									: `The allowance is this node's block gas limit, which is also the most a transaction ` +
+										`it mines may ask for; raise it with createNode({blockGasLimit: ...}). `) +
+							`The engine reported: ${String(top.error)}.`,
+					),
+					top.trace,
 				);
 			}
 			// A VALUE THE SENDER DOES NOT HAVE is no revert either: nothing ran. It is said
@@ -3917,17 +3945,20 @@ export async function createNodeWithInternals(
 			// added is the part only this method knows: that the failure is not a
 			// shortage of gas (the branch above owns that case), so there is no number
 			// to report.
-			throw new RpcError(
-				3,
-				`execution reverted: the transaction fails at EVERY gas limit up to ${cap}, ` +
-					`so there is no limit that would make it succeed and no estimate to report. ` +
-					(reason !== undefined
-						? `Revert reason: ${reason}. `
-						: top.returnValue.length > 0
-							? `It reverted with data (see \`data\`), which is not a standard Error(string). `
-							: `It returned no revert data. `) +
-					`The engine reported: ${String(top.error)}.`,
-				hex(top.returnValue),
+			throw explaining(
+				new RpcError(
+					3,
+					`execution reverted: the transaction fails at EVERY gas limit up to ${cap}, ` +
+						`so there is no limit that would make it succeed and no estimate to report. ` +
+						(reason !== undefined
+							? `Revert reason: ${reason}. `
+							: top.returnValue.length > 0
+								? `It reverted with data (see \`data\`), which is not a standard Error(string). `
+								: `It returned no revert data. `) +
+						`The engine reported: ${String(top.error)}.`,
+					hex(top.returnValue),
+				),
+				top.trace,
 			);
 		}
 
@@ -4019,7 +4050,7 @@ export async function createNodeWithInternals(
 				const r = await pureRead(() =>
 					withStateEntries(entries, () =>
 						withAuthorizations(params[0] ?? {}, 'eth_call', () =>
-							evmCall(params[0] ?? {}, block, undefined, consoleAddress),
+							evmCall(params[0] ?? {}, block, undefined, consoleAddress, true),
 						),
 					),
 				);
@@ -4031,7 +4062,10 @@ export async function createNodeWithInternals(
 						source: 'eth_call',
 					}));
 				if (r.error)
-					throw new RpcError(3, 'execution reverted', hex(r.returnValue));
+					throw explaining(
+						new RpcError(3, 'execution reverted', hex(r.returnValue)),
+						r.trace,
+					);
 				return hex(r.returnValue);
 			}
 			case 'eth_estimateGas': {

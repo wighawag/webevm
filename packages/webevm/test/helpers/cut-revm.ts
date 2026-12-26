@@ -13,6 +13,8 @@
  *                      scenario gives the default engine's lists, and an older
  *                      artifact is refused when recording is required, quoting
  *                      the engine's reason (its outcome format and the one needed)
+ *   - 'trace-failures': what a failed read says ran, on evm2 and through a
+ *                      Worker; revm, which records no frames, is refused
  *   - 'console-log-node': the SHARED console-log delivery battery
  *                      (helpers/console-log-node.ts) with revm executing:
  *                      transactions, eth_call, mining paths, sinks, identity on
@@ -173,8 +175,14 @@ import {runTransactionFieldChecks} from './transaction-fields.js';
 import {runStateCheatAliasChecks} from './state-cheat-aliases.js';
 import {runSnapshotChecks} from './snapshots.js';
 import {createRevmEngine} from '../../src/revm.js';
+import {createNode} from '../../src/node.js';
 import {runRevmCallRecordingChecks} from './revm-call-recording.js';
 import {runConsoleLogNodeChecks} from './console-log-node.js';
+import {
+	runTraceFailuresChecks,
+	runTraceFailuresWorkerChecks,
+} from './trace-failures.js';
+import {traceFailures} from '../../src/trace-failures.js';
 import {runRevmWorkerConsoleLogChecks} from './worker-console-log.js';
 import {runTrieDerivedChecks} from './trie-derived.js';
 import {runStorageCollisionChecks} from './storage-collision.js';
@@ -235,6 +243,28 @@ const cut: CodeUnderTest = {
 				results.revmConsoleLogNode = await runConsoleLogNodeChecks({
 					makeEngine: () => createRevmEngine({wasm}),
 				});
+			} catch (e) {
+				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));
+			}
+			return {results, timings, errors, env: captureEnv()};
+		}
+
+		// What ran when a read failed, or the refusal of an engine that cannot say.
+		if (ctx.params.mode === 'trace-failures') {
+			try {
+				const wasm = await WebAssembly.compile(bundlerResolvedWasm);
+				const makeEngine = () => createRevmEngine({wasm});
+				results.traceFailures = ctx.params.refused
+					? await createNode({
+							engine: await makeEngine(),
+							traceFailures: traceFailures(),
+						}).then(
+							() => 'CREATED',
+							(e: Error) => e.message,
+						)
+					: ctx.params.workerUrl
+						? await runTraceFailuresWorkerChecks(String(ctx.params.workerUrl))
+						: await runTraceFailuresChecks(makeEngine);
 			} catch (e) {
 				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));
 			}

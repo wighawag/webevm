@@ -26,6 +26,8 @@
  *                            from mined transactions and `eth_call` to the sink
  *                            and to `onConsoleLog`, changing nothing about
  *                            execution, through the public surface
+ *   - 'trace-failures'     : `createNode({traceFailures})` refuses the default
+ *                            engine, and createWorkerNode() refuses the option
  *   - 'rpc-block'          : the RPC block and the EVM describe the SAME block
  *                            (miner / mixHash / logsBloom), on both sides of a
  *                            dumpState/loadState round trip, plus an old dump
@@ -183,6 +185,7 @@ import {
 	runConsoleLogNodeChecks,
 	type ConsoleLogNodeParams,
 } from './console-log-node.js';
+import {runTraceFailuresRefusals} from './trace-failures.js';
 import {runRpcBlockChecks} from './rpc-block.js';
 import {runEstimateGasChecks} from './estimate-gas.js';
 import {runBlockPinnedStateChecks} from './block-pinned-state.js';
@@ -319,6 +322,18 @@ const cut: CodeUnderTest = {
 			try {
 				results.consoleLogNode = await runConsoleLogNodeChecks(
 					ctx.params as unknown as ConsoleLogNodeParams,
+				);
+			} catch (e) {
+				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));
+			}
+			return {results, timings, errors, env: captureEnv()};
+		}
+
+		// trace-failures: who cannot say what ran when a read failed.
+		if (ctx.params.mode === 'trace-failures') {
+			try {
+				results.traceFailures = await runTraceFailuresRefusals(
+					String(ctx.params.workerUrl),
 				);
 			} catch (e) {
 				errors.push(String((e as Error)?.stack ?? (e as Error)?.message ?? e));

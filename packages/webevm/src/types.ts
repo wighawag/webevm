@@ -18,6 +18,8 @@ import type {Common} from '@ethereumjs/common';
 // these types live in the `webevm/console-log` subpath, which the core graph
 // never imports at runtime (ADR 0018).
 import type {ConsoleLog, ConsoleLogEntry} from './console-log.js';
+// And as well: `webevm/trace-failures` (ADR 0023).
+import type {FailureTrace, FailureTracer} from './trace-failures.js';
 
 /** Minimal EIP-1193 request args. */
 export interface RequestArguments {
@@ -29,6 +31,13 @@ export interface RequestArguments {
 export class RpcError extends Error {
 	readonly code: number;
 	readonly data?: unknown;
+	/**
+	 * What ran, on a node created with `traceFailures`: see
+	 * `webevm/trace-failures`. NOT JSON-RPC data, so no transport carries it but
+	 * webevm's own Worker client, and NOT ENUMERABLE, so printing the error or
+	 * comparing its fields shows what it did before.
+	 */
+	declare readonly trace?: FailureTrace;
 	constructor(code: number, message: string, data?: unknown) {
 		super(message);
 		this.name = 'RpcError';
@@ -705,7 +714,70 @@ export interface Engine {
 	 * revm, from its loaded artifact), never at the first call.
 	 */
 	readonly recordsCalls?: true | {readonly unavailable: string};
+	/**
+	 * FRAME RECORDING, for `traceFailures` (`webevm/trace-failures`): what ran in a
+	 * read that failed. A node that asks for it refuses, at construction, an
+	 * engine without it. It is a member of its own rather than a field of
+	 * {@link ReadCallRequest} because no ordinary read ever asks: the node runs a
+	 * read again through it, once that read has failed (ADR 0023).
+	 */
+	readonly recordsFrames?: FrameRecording;
 }
+
+/** One call or create, as an engine recorded it (see {@link FrameRecording}). */
+export interface RecordedFrame {
+	readonly kind:
+		| 'CALL'
+		| 'DELEGATECALL'
+		| 'CALLCODE'
+		| 'CREATE'
+		| 'CREATE2'
+		| 'STATICCALL';
+	/** 0 for the request's own frame. */
+	readonly depth: number;
+	readonly from: Uint8Array;
+	/** The account it runs as. For a create, the address the contract has, or would have had. */
+	readonly to: Uint8Array;
+	/** What was called: not `to` for a DELEGATECALL or a CALLCODE. */
+	readonly callTarget: Uint8Array;
+	/** Whose code ran: {@link callTarget}, or what an EIP-7702 account delegates to. */
+	readonly codeAddress: Uint8Array;
+	readonly value: bigint;
+	readonly gasLimit: bigint;
+	readonly gasUsed: bigint;
+	readonly input: Uint8Array;
+	readonly output: Uint8Array;
+	readonly status: 'success' | 'revert' | 'halt';
+	/** The engine's own words for how it ended. */
+	readonly stop: string;
+	/** Of the last instruction it started. Absent when it ran none. */
+	readonly lastPc?: number;
+	/** Program counters of its jumps, in order; empty for a frame that succeeded. */
+	readonly jumps: ArrayLike<number>;
+	readonly jumpsDropped: boolean;
+	/** Its input or output was too much to keep, and is empty. */
+	readonly dataDropped: boolean;
+}
+
+/**
+ * HOW AN ENGINE RECORDS FRAMES ({@link Engine.recordsFrames}), or why it cannot.
+ *
+ * `call` runs the request as {@link Engine.call} would, with the same result, and
+ * returns every frame in the order they were entered (none when it was refused
+ * before it ran). It MUST COMMIT NOTHING, WHATEVER HAPPENS, and leave the engine
+ * able to serve the next request even when it throws. What it keeps must be
+ * bounded, since gas does not bound it.
+ */
+export type FrameRecording =
+	| {
+			call(request: ReadCallRequest): Promise<{
+				result: ReadCallResult;
+				frames: readonly RecordedFrame[];
+				/** How many were given up, when there were too many to keep. */
+				framesDropped: number;
+			}>;
+	  }
+	| {readonly unavailable: string};
 
 /** Which EVM a node is running on (see {@link SlimNode.engine}). */
 export interface EngineInfo {
@@ -936,6 +1008,22 @@ export interface NodeOptions {
 	 * `docs/adr/0018-console-log-is-observed-never-answered.md`.
 	 */
 	consoleLog?: ConsoleLog;
+	/**
+	 * WHAT RAN WHEN A READ FAILED, OPT-IN: the object `traceFailures()` returns,
+	 * from `webevm/trace-failures`. With it, an `eth_call`, an `eth_estimateGas`
+	 * or an `eth_fillTransaction` that fails while executing is run once more
+	 * with recording on, and the `RpcError` it rejects with carries the calls,
+	 * how each one ended and where, as {@link RpcError.trace}.
+	 *
+	 * The error is otherwise the same, a read that succeeds costs nothing, and the
+	 * second run changes no state, no clock and no `console.log` output. A mined
+	 * transaction that failed is explained by replaying it with `eth_call`.
+	 *
+	 * It needs an engine that records frames ({@link Engine.recordsFrames}), which
+	 * today is `webevm/evm2`. Any other is refused at construction.
+	 * See `docs/adr/0023-a-failed-read-is-run-again-to-say-what-ran.md`.
+	 */
+	traceFailures?: FailureTracer;
 }
 
 /** See {@link NodeOptions.stateHistory}. */

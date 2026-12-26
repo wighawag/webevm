@@ -48,6 +48,13 @@ export interface WorkerNodeOptions extends NodeOptions {
 	 * (ADR 0018).
 	 */
 	consoleLog?: never;
+	/**
+	 * NOT AVAILABLE ON THIS PATH, for the same reason as `engine`. In the worker
+	 * module: `exposeNode({createEngine: () => createEvm2Engine({wasm}), createNode: (options) => createNode({...options,
+	 * traceFailures: traceFailures()})})`. The errors then carry their `trace`
+	 * here too.
+	 */
+	traceFailures?: never;
 }
 
 /** What `onConsoleLog` throws on a worker node created without console logging. */
@@ -99,6 +106,12 @@ export async function createWorkerNode(
 			"webevm/worker-client: `consoleLog` is not supported by createWorkerNode(). The node's options are structured-cloned into the Worker and the consoleLog option is a function-bearing object (its decode and its sink), so it cannot be cloned across the thread boundary (comlink would report only a DataCloneError). " +
 				"Enable console logging INSIDE the Worker instead: write your own worker module that calls exposeNode({createConsoleLog: () => consoleLog()}) from webevm/worker-host (import {consoleLog} from 'webevm/console-log'), then subscribe on this thread with node.onConsoleLog(cb). " +
 				'Or run the node on the main thread with createNode({consoleLog: consoleLog()}).',
+		);
+	}
+	if ((nodeOptions as NodeOptions).traceFailures !== undefined) {
+		throw new Error(
+			'webevm/worker-client: `traceFailures` is not supported by createWorkerNode(). It is a function-bearing object, which cannot be cloned into the Worker. ' +
+				'Pass it INSIDE the Worker instead: write your own worker module that calls exposeNode({createEngine: () => createEvm2Engine({wasm}), createNode: (options) => createNode({...options, traceFailures: traceFailures()})}) from webevm/worker-host. The errors carry their trace to this thread.',
 		);
 	}
 	const api = wrap<NodeWorkerApi>(worker);

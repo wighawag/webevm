@@ -112,7 +112,12 @@ const collected: Record<string, unknown>[] = [];
  * change that grows it, and say why in the changeset. A red assertion here means
  * either that or an accidental import into the core graph.
  *
- * RE-PINNED THIRTY-SIX TIMES SINCE. Most recent first:
+ * RE-PINNED THIRTY-SEVEN TIMES SINCE. Most recent first:
+ *
+ * 533.0 -> 533.3 KB raw, gzip unchanged, by `traceFailures` (ADR 0023): the node
+ * runs a failed read again when it was given a tracer. The 0.3 KB is that call
+ * and its three throw sites. The recorder and everything else are in
+ * `webevm/trace-failures`, which this entry does not import.
  *
  * 532.1 -> 533.0 KB raw / 162.5 -> 162.8 KB gzip, A TRANSACTION IS REPORTED WHOLE, AND
  * AN ESTIMATE HOLDS IN A LATER BLOCK (ADR 0022). The 0.9 KB reads a signature and the
@@ -567,7 +572,7 @@ const collected: Record<string, unknown>[] = [];
  * read 424.7. Run `pnpm build` before trusting this test, which is why the repo's
  * `verify` is `format:check && build && test`, in that order.
  */
-const DEFAULT_ENTRY_BASELINE = {rawKB: 533, gzipKB: 162.8};
+const DEFAULT_ENTRY_BASELINE = {rawKB: 533.3, gzipKB: 162.8};
 const GZIP_SLACK = 1.01;
 
 // Build + serve once for the whole file (the cut contains all backends).

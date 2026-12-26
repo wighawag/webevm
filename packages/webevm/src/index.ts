@@ -28,6 +28,8 @@ export type {
 	EngineInfo,
 	ReadCallRequest,
 	ReadCallResult,
+	FrameRecording,
+	RecordedFrame,
 	TransactionRequest,
 	TransactionResult,
 	TransactionLog,
