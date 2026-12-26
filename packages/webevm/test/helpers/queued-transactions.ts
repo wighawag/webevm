@@ -569,12 +569,17 @@ const PING = '0x0000000000000000000000000000000000000555';
 const PING_CODE = '0x5f5f5f5f5f335af15f5500';
 /** Init code of a contract whose code is `0x00`, and one that destroys itself. */
 const DEPLOY = '0x60015ff3';
+/** Reverts at once. */
+const REVERTS = '0x0000000000000000000000000000000000000666';
+/** Delegates its code to SAFE (EIP-7702). */
+const DELEGATED = '0x0000000000000000000000000000000000000777';
 const VANISH = '0x33ff';
 
 async function contractChecks(makeEngine: EngineFactory | undefined) {
 	const out: Record<string, any> = {};
-	for (const hardfork of ['cancun', 'osaka'] as const) {
-		const db = `contract-${hardfork}-${Math.random()}`;
+	for (const variant of ['cancun', 'osaka', 'coinbase'] as const) {
+		const hardfork = variant === 'cancun' ? 'cancun' : 'osaka';
+		const db = `contract-${variant}-${Math.random()}`;
 		const persistence = () => createIndexedDBPersistence({db});
 		const options = {
 			hardfork,
@@ -585,7 +590,11 @@ async function contractChecks(makeEngine: EngineFactory | undefined) {
 			initialState: {
 				[SAFE]: {code: SAFE_CODE, balance: ETHER, nonce: 1n},
 				[PING]: {code: PING_CODE},
+				[REVERTS]: {code: '0x5f5ffd'},
+				[DELEGATED]: {code: `0xef0100${SAFE.slice(2)}`, balance: ETHER},
 			},
+			// The sender is paid its own tips.
+			...(variant === 'coinbase' && {blockEnv: {coinbase: SAFE}}),
 		} as NodeOptions;
 		const node = await nodeWith(makeEngine, 'interval', {
 			...options,
@@ -599,6 +608,7 @@ async function contractChecks(makeEngine: EngineFactory | undefined) {
 				to: string | undefined,
 				value = 0n,
 				data: `0x${string}` = '0x',
+				from = SAFE,
 			) =>
 				rq<string>(
 					node,
@@ -608,13 +618,13 @@ async function contractChecks(makeEngine: EngineFactory | undefined) {
 						type: 'eip1559',
 						nonce,
 						gas: 200_000n,
-						maxFeePerGas: BASE_FEE,
-						maxPriorityFeePerGas: 0n,
+						maxFeePerGas: 2n * BASE_FEE,
+						maxPriorityFeePerGas: 3n,
 						to: to as `0x${string}` | undefined,
 						value,
 						data,
 					}),
-					SAFE,
+					from,
 				);
 			const hashes = [
 				await as(1, SINK, 7n),
@@ -622,6 +632,8 @@ async function contractChecks(makeEngine: EngineFactory | undefined) {
 				await as(3, undefined, 0n, DEPLOY),
 				await as(4, undefined, 3n, VANISH),
 				await as(5, SAFE, 1n),
+				await as(6, REVERTS, 5n),
+				await as(0, SINK, 1n, '0x', DELEGATED),
 			];
 			await rq(node, 'evm_mine');
 			const receipts = [];
@@ -629,7 +641,7 @@ async function contractChecks(makeEngine: EngineFactory | undefined) {
 				receipts.push(await rq(node, 'eth_getTransactionReceipt', hash));
 			const slot = (address: string, block = 'latest') =>
 				rq(node, 'eth_getStorageAt', address, '0x0', block);
-			out[hardfork] = {
+			out[variant] = {
 				status: receipts.map((r) => r?.status),
 				from: receipts.map((r) => r?.from),
 				gasUsed: receipts.map((r) => Number(r?.gasUsed)),
@@ -656,7 +668,7 @@ async function contractChecks(makeEngine: EngineFactory | undefined) {
 			persistence: persistence(),
 		});
 		try {
-			out[hardfork].reloaded =
+			out[variant].reloaded =
 				(await rq(again, 'eth_getBlockByNumber', 'latest', false)).hash ===
 				head;
 		} finally {
@@ -687,6 +699,45 @@ async function valueChecks(makeEngine: EngineFactory | undefined) {
 	}
 }
 
+/** A call that waits for its transaction, when one with its nonce waits already. */
+async function syncOverWaiting(node: SlimNode) {
+	const at = (cap: bigint) =>
+		C.signTransaction({
+			chainId: CHAIN_ID,
+			type: 'eip1559',
+			nonce: 3,
+			gas: 21_000n,
+			maxFeePerGas: cap,
+			maxPriorityFeePerGas: 0n,
+			to: SINK,
+		});
+	const sync = (raw: string) =>
+		failure(
+			rq(node, 'eth_sendRawTransactionSync', raw).then(
+				(receipt: any) => receipt.transactionHash,
+			),
+		);
+	const known = async (hash: string) =>
+		(await rq(node, 'eth_getTransactionByHash', hash)) !== null;
+	const [raw, higher] = [await at(BASE_FEE), await at(2n * BASE_FEE)];
+	const hash = await rq<string>(node, 'eth_sendRawTransaction', raw);
+	// Its nonce is ahead, so both calls fail, and what waited is still there.
+	const ahead = [await sync(raw), await sync(higher)];
+	const kept = [await known(hash), await known(keccak256(higher as any))];
+	// Dropped in a block that is then taken back: the reason goes with it.
+	await rq(node, 'evm_setNonce', C.address, '0x3');
+	const id = await rq(node, 'evm_snapshot');
+	const balance = await rq(node, 'eth_getBalance', C.address, 'latest');
+	await rq(node, 'evm_setBalance', C.address, '0x1');
+	await rq(node, 'evm_mine');
+	const dropped = !(await known(hash));
+	await rq(node, 'evm_revert', id);
+	const back =
+		(await rq(node, 'eth_getBalance', C.address, 'latest')) === balance;
+	const again = (await sync(raw)).message === hash;
+	return {over: {ahead, kept, dropped, back, again}};
+}
+
 async function syncChecks(makeEngine: EngineFactory | undefined) {
 	const node = await nodeWith(makeEngine, 'interval');
 	try {
@@ -715,6 +766,7 @@ async function syncChecks(makeEngine: EngineFactory | undefined) {
 			underpriced,
 			other: await minedIn(node, other),
 			fine: await sync(A, 0),
+			...(await syncOverWaiting(node)),
 			// The refused one is gone: it does not come back once its turn would come.
 			nonce: await rq(node, 'eth_getTransactionCount', A.address, 'pending'),
 		};

@@ -291,7 +291,7 @@ async function recordCallsDuring<T>(
  * and nonce. The state is never touched, so the sender's code runs when it is called.
  *
  * If a later `runTx` reads it in another order, the transaction is refused and nothing
- * runs (`test/helpers/contract-sender.ts` would say so).
+ * runs (`contractChecks` in `test/helpers/queued-transactions.ts` would say so).
  */
 async function sentByContract<T>(
 	stateManager: StateManagerInterface,

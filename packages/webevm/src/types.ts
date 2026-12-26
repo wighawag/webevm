@@ -443,10 +443,11 @@ export interface TransactionRequest {
 	readonly recordCallsTo?: Address;
 	/**
 	 * THE ONE RELAXATION: the sender may hold code, which EIP-3607 forbids. The node
-	 * sets it only for a sender that IS a contract and did not sign the transaction,
-	 * that is an impersonated one (ADR 0002), which no real chain has. The code stays
-	 * in place, so a callback into the sender runs it. An engine that ignores this
-	 * refuses the transaction, and nothing runs.
+	 * sets it only for a sender that holds code and did not sign the transaction, that is
+	 * an impersonated one (ADR 0002), which no real chain has. The code stays in place,
+	 * so a callback into the sender runs it. An engine that ignores this refuses the
+	 * transaction of a contract, and nothing runs (EIP-3607 allows a delegated account
+	 * anyway).
 	 */
 	readonly allowContractSender?: true;
 }
@@ -568,7 +569,8 @@ export interface EngineContext {
  * ONE INTERFACE, NOT TWO, and neither operation is a capability an engine may
  * decline. What differs between them is a transaction's VALIDITY rules, not their
  * engine-ness: a read RELAXES them (base fee, block gas limit, EIP-3607) and
- * cannot commit, a transaction relaxes nothing and commits. That asymmetry belongs
+ * cannot commit, a transaction commits and relaxes nothing (but for an impersonated
+ * sender that holds code, {@link TransactionRequest.allowContractSender}). That asymmetry belongs
  * to the operations, and stating it in one place where both are visible beats
  * splitting it across two interfaces that could be pointed at two different EVMs
  * (two identifiers that can disagree, for no gain).

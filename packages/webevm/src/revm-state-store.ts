@@ -405,7 +405,8 @@ export class SimpleStateManagerStore implements StateStore {
 	}
 
 	// --- the write half ------------------------------------------------------
-	// ONLY a COMMITTING execute reaches these (`Revm#call` cannot be made to
+	// ONLY a COMMITTING execute, and {@link apply}, which makes the calls of one, reach
+	// these (`Revm#call` cannot be made to
 	// commit, whatever its options say), and they arrive with revm's own commit
 	// semantics ALREADY APPLIED: a `SELFDESTRUCT` and an EIP-161 empty-account
 	// clearing both arrive as `clearStorage` then `removeAccount`, and a created

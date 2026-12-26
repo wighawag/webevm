@@ -2081,7 +2081,8 @@ export async function createNodeWithInternals(
 	 *       merely unverified.
 	 *   (b) A HIGHER LAYER implementing impersonation on top: it has no key, so it
 	 *       FABRICATES a signature, serialises the tx, and passes the claimed
-	 *       sender. Nothing here needs to know that happened.
+	 *       sender. Only the check of a sender that holds code needs to know that
+	 *       happened, and reads it off the signature ({@link isImpersonated}).
 	 *
 	 * WHY it is worth a cheat method: ecrecover is a FIXED cost per tx and it is the
 	 * single dominant cost of a small one. Measured 2026-08-11
@@ -2386,9 +2387,8 @@ export async function createNodeWithInternals(
 		throw new RpcError(
 			-32000,
 			`sender not an eoa: address ${sender.toString()} holds code, and EIP-3607 ` +
-				`lets no contract send a transaction it signed. An impersonated one may: ` +
-				`impersonate it, or send with evm_sendRawTransactionAs a transaction its ` +
-				`key did not sign.`,
+				`lets no account with code send a transaction signed with its key. Only an ` +
+				`impersonated one, whose key nobody holds, may send.`,
 		);
 	}
 
@@ -2527,9 +2527,10 @@ export async function createNodeWithInternals(
 
 	/**
 	 * REFUSE A REPLACEMENT THAT DOES NOT PAY MORE: 10% on both the fee cap and the tip,
-	 * rounded up, a legacy price being both. That is geth's and Hardhat's rule. anvil
-	 * takes any higher cap, so a wallet that passes there may be refused by a real node,
-	 * which a local one should tell it first.
+	 * rounded up, a legacy price being both. That is Hardhat's rule, and geth's but for
+	 * a wei (it rounds down, and wants each to be higher even from zero). anvil takes any
+	 * higher cap, so a wallet that passes there may be refused by a real node, which a
+	 * local one should tell it first.
 	 */
 	function refuseIfUnderpriced(tx: TypedTransaction, first: SubmittedTx): void {
 		const raised = (fee: bigint) => (fee * 110n + 99n) / 100n;
@@ -2575,13 +2576,15 @@ export async function createNodeWithInternals(
 		} else {
 			pending.splice(0, pending.length, ...queued);
 			if (sync) {
+				refusals.delete(submitted); // from a block an `evm_revert` took back
 				await mineBlock();
 				// Interval mining leaves out what cannot run, and this caller hears why.
 				if (refusals.has(submitted)) throw refusals.get(submitted);
 				const waits = pending.indexOf(submitted);
 				if (waits !== -1) {
-					// Unless it was already waiting, for the call that sent it first.
-					if (!again) pending.splice(waits, 1);
+					// What waited before this call still waits: this one, sent again, or the one
+					// it replaced.
+					pending.splice(waits, 1, ...(first === undefined ? [] : [first]));
 					await refuseIfSenderCannotSend(submitted);
 				}
 			}

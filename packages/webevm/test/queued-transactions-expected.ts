@@ -1,10 +1,13 @@
 /** The assertions on helpers/queued-transactions.ts, the same for every engine. */
 import {expect} from '@playwright/test';
 
-/** What the contract's five transactions cost and leave: one answer for all engines. */
+/** What the contract's transactions cost and leave: one answer for all engines. */
 const CONTRACT_SENDER = {
-	gasUsed: [21000, 65326, 53274, 58036, 26010],
-	root: '0x9cdc13ce72ba026c2a3ebe6422c91a400d8c927d54e3bacdfb1f58bef0ad4eab',
+	gasUsed: [21000, 65326, 53274, 58036, 26010, 21004, 21000],
+	cancun: '0xac88c81bf9025cd8f46e268fbfada69a72976307a7f081b9d146c6314fe5b633',
+	osaka: '0xac88c81bf9025cd8f46e268fbfada69a72976307a7f081b9d146c6314fe5b633',
+	coinbase:
+		'0x30dcf890f65735f3e4ea4be9becc06e6aaf05255f6097ab19c43078b07dd9edf',
 };
 
 export function assertQueuedTransactions(c: Record<string, any>) {
@@ -131,21 +134,25 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 	expect(c.waiting.money.over.message).toContain('insufficient funds');
 	expect(c.waiting.money.whole).toBe(1);
 
-	for (const fork of ['cancun', 'osaka']) {
+	for (const fork of ['cancun', 'osaka', 'coinbase'] as const) {
 		const s = c.contract[fork];
-		expect(s.status, fork).toEqual(Array(5).fill('0x1'));
-		expect(new Set(s.from)).toEqual(
-			new Set(['0x0000000000000000000000000000000000000444']),
-		);
+		expect(s.status, fork).toEqual([...Array(5).fill('0x1'), '0x0', '0x1']);
+		expect(s.from).toEqual([
+			...Array(6).fill('0x0000000000000000000000000000000000000444'),
+			'0x0000000000000000000000000000000000000777',
+		]);
 		expect(s.created).toBe('0x00');
 		// Called back once, then called by itself: its code ran both times.
 		expect(BigInt(s.safe[0])).toBe(0n);
 		expect(BigInt(s.safe[1])).toBe(2n);
 		expect(BigInt(s.ping)).toBe(1n);
 		expect(s.code).toBe('0x5f546001015f5500');
-		expect(s.nonce).toBe('0x6');
+		expect(s.nonce).toBe('0x7');
 		expect(s.reloaded).toBe(true);
-		expect({gasUsed: s.gasUsed, root: s.root}).toEqual(CONTRACT_SENDER);
+		expect({gasUsed: s.gasUsed, root: s.root}).toEqual({
+			gasUsed: CONTRACT_SENDER.gasUsed,
+			root: CONTRACT_SENDER[fork],
+		});
 	}
 
 	expect(c.value.before.code).toBe(-32000);
@@ -160,6 +167,12 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 	expect(c.sync.other).toBe(1);
 	expect(c.sync.fine).toBe('accepted');
 	expect(c.sync.nonce).toBe('0x1');
+	for (const refusal of c.sync.over.ahead)
+		expect(refusal.message).toContain('nonce too high');
+	expect(c.sync.over.kept).toEqual([true, false]);
+	expect(c.sync.over.dropped).toBe(true);
+	expect(c.sync.over.back).toBe(true);
+	expect(c.sync.over.again).toBe(true);
 
 	expect(c.snapshot).toEqual({mined: 2, taken: null, again: 2});
 	expect(c.manual.mine).toContain('nonce too high');

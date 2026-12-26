@@ -15,9 +15,10 @@
  * AND COMMITS it, which is the node's mining path. They are asymmetric in ONE
  * respect and it is a transaction's VALIDITY: `call` relaxes base fee, block gas
  * limit and EIP-3607 because a simulation is not a transaction, and `transact`
- * relaxes NOTHING — `revm-wasm` refuses to combine any of those switches with
+ * relaxes NOTHING: `revm-wasm` refuses to combine any of those switches with
  * committing, so the asymmetry is enforced by the binding rather than merely
- * intended. `Revm#call` is additionally incapable of committing whatever its
+ * intended. The one exception is an impersonated sender that holds code, whose
+ * transaction runs without committing and is then applied (see `transact`). `Revm#call` is additionally incapable of committing whatever its
  * options say, so a read needs neither the checkpoint/revert nor the EIP-2929
  * reset the default `@ethereumjs/evm` engine pays for.
  *
