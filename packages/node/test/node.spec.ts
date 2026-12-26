@@ -573,7 +573,7 @@ test('a transaction short of gas is explained, though it succeeds with a little 
 	await wallet.sendTransaction({to, gas: 30_000n});
 	await expect.poll(() => printed.length).toBe(2);
 	expect(printed[1]).toContain('ran out of gas: it had 9000');
-	// what it pays for its access list, it does not run with
+	// with an access list the second run costs more than the transaction did, so it says nothing
 	await wallet.sendTransaction({
 		to,
 		gas: 40_000n,
@@ -583,7 +583,8 @@ test('a transaction short of gas is explained, though it succeeds with a little 
 		})),
 	});
 	await expect.poll(() => printed.length).toBe(3);
-	expect(printed[2]).toContain('ran out of gas: it had 7000');
+	expect(printed[2]).toContain('FAILED transaction');
+	expect(printed[2]).not.toContain('it had');
 });
 
 test('a broken build costs no line of the others', async () => {

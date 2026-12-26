@@ -183,8 +183,16 @@ export function observe(
 		blockHash: Hex,
 		gasUsed: Hex,
 	): Promise<Pick<TransactionEntry, 'revertData' | 'trace'>> {
+		// A replay pays for the access list and does not get the cheaper reads it is for, so it
+		// can run out of gas earlier than the transaction did. What it used does not tell:
+		// running out uses all there is.
+		const hasAccessList = (tx.accessList?.length ?? 0) > 0;
 		const isSame = ({trace}: {trace?: FailureTrace}) =>
-			trace?.gasUsed === BigInt(gasUsed);
+			trace?.gasUsed === BigInt(gasUsed) &&
+			!(
+				hasAccessList &&
+				trace.frames.some(({failure}) => failure === 'out-of-gas')
+			);
 		const first = await runAgain(tx, blockHash, tx.gas);
 		if (isSame(first)) return first;
 		// A call has all of its gas to run with, a transaction what its data leaves.
