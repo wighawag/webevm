@@ -3,6 +3,7 @@
  * and as text (for the terminal).
  */
 import type {ContractDecoder} from '@rocketh/core';
+import type {FailureTrace} from 'webevm/trace-failures';
 import type {RpcFailure} from './server.js';
 
 type Hex = `0x${string}`;
@@ -44,6 +45,8 @@ export interface TransactionEntry {
 	 * transaction of the block changed what it depends on).
 	 */
 	revertData?: Hex;
+	/** What ran, when the second run failed as the first: it used the same gas. Not enumerable. */
+	trace?: FailureTrace;
 	logs: EventLog[];
 	/** What it wrote with Solidity's `console.log`. */
 	consoleLogs: string[];
@@ -56,6 +59,8 @@ export interface CallEntry {
 	call: CallRequest;
 	/** Its `data` is the revert data, when the call reverted. */
 	error?: RpcFailure;
+	/** What ran, when it failed while running. The client is not given it. Not enumerable. */
+	trace?: FailureTrace;
 	consoleLogs: string[];
 }
 
@@ -66,6 +71,8 @@ export interface RefusedEntry {
 	/** Absent when it came signed. */
 	call?: CallRequest;
 	error: RpcFailure;
+	/** What ran, when it failed while its gas was estimated. The client is not given it. Not enumerable. */
+	trace?: FailureTrace;
 }
 
 /** A method the node does not have, reported the first time it is asked. */
@@ -79,6 +86,14 @@ export type LogEntry =
 	| CallEntry
 	| RefusedEntry
 	| UnsupportedEntry;
+
+/** Why and where an entry failed, as far as it is known. */
+export interface Explanation {
+	/** Only for a failure that came with no data. */
+	reason?: string;
+	/** The calls it went through, innermost first, with their Solidity lines when a hook gives a build. */
+	places: readonly string[];
+}
 
 function ether(wei: bigint): string {
 	const digits = wei.toString().padStart(19, '0');
@@ -115,11 +130,13 @@ const describeCall = (call: CallRequest, decoder?: ContractDecoder) =>
 function revertLine(
 	{revertData, gas, gasUsed, to}: TransactionEntry,
 	decoder: ContractDecoder | undefined,
+	reason: string | undefined,
 ): string {
 	if (revertData === undefined)
 		return 'reverted, but not when run again: it depended on state that changed, or on its gas';
 	if (revertData !== '0x')
 		return `reverted with ${decoder?.revert(revertData, to) ?? revertData}`;
+	if (reason) return `reverted with no data: ${reason}`;
 	// A call gets at most 63/64 of the gas, so one that ran out of it leaves its caller 1/64.
 	return gasUsed * 64n >= gas * 63n
 		? 'reverted with no data, having used nearly all its gas: probably out of gas'
@@ -137,20 +154,27 @@ function failureLines(
 	error: RpcFailure,
 	to: Hex | null | undefined,
 	decoder: ContractDecoder | undefined,
+	explained: Explanation | undefined,
 ): string[] {
+	const places = explained?.places ?? [];
 	const reason =
 		typeof error.data === 'string' &&
 		decoder?.revert(error.data as Hex, typeof to === 'string' ? to : null);
-	if (reason) return [`reverted with ${reason}`];
+	if (reason) return [`reverted with ${reason}`, ...places];
 	return typeof error.data === 'string' && error.data !== '0x'
-		? [`${error.message}`, `data: ${error.data}`]
-		: [error.message];
+		? [`${error.message}`, `data: ${error.data}`, ...places]
+		: [
+				error.message,
+				...(explained?.reason ? [`reason: ${explained.reason}`] : []),
+				...places,
+			];
 }
 
-/** An entry as text: a title, then its details. `decoder` names what it knows. */
+/** An entry as text: a title, then its details. `decoder` names what it knows, `explained` says why it failed. */
 export function formatEntry(
 	entry: LogEntry,
 	decoder?: ContractDecoder,
+	explained?: Explanation,
 ): {title: string; lines: string[]} {
 	switch (entry.kind) {
 		case 'transaction': {
@@ -166,7 +190,11 @@ export function formatEntry(
 			}
 			if (entry.value > 0n) lines.push(`value ${ether(entry.value)}`);
 			lines.push(`gas used ${entry.gasUsed} of ${entry.gas}`);
-			if (entry.reverted) lines.push(revertLine(entry, decoder));
+			if (entry.reverted)
+				lines.push(
+					revertLine(entry, decoder, explained?.reason),
+					...(explained?.places ?? []),
+				);
 			for (const log of entry.logs) {
 				const event = decoder?.event(log);
 				if (event) lines.push(event);
@@ -182,7 +210,7 @@ export function formatEntry(
 				title: `${entry.error ? 'FAILED ' : ''}${entry.method} ${describeCall(entry.call, decoder)}`,
 				lines: [
 					...(entry.error
-						? failureLines(entry.error, entry.call.to, decoder)
+						? failureLines(entry.error, entry.call.to, decoder, explained)
 						: []),
 					...consoleLines(entry.consoleLogs),
 				],
@@ -190,7 +218,7 @@ export function formatEntry(
 		case 'refused':
 			return {
 				title: `REFUSED ${entry.method}${entry.call ? ` ${describeCall(entry.call, decoder)}` : ''}`,
-				lines: failureLines(entry.error, entry.call?.to, decoder),
+				lines: failureLines(entry.error, entry.call?.to, decoder, explained),
 			};
 		case 'unsupported':
 			return {

@@ -5,6 +5,7 @@ import {resolve} from 'node:path';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import type {KnownContract} from '@rocketh/core';
+import type {SolidityBuild} from '@rocketh/core/solidity-trace';
 import type {LogEntry} from './entries.js';
 import type {RequestFunction} from './server.js';
 
@@ -15,6 +16,14 @@ export interface NodeHook {
 	 * knows yet, so it gives the same array until something changes.
 	 */
 	contracts?(): readonly KnownContract[] | Promise<readonly KnownContract[]>;
+	/**
+	 * What the contracts were compiled from, for the node to say where in the Solidity source
+	 * a call failed. Asked for each entry that failed.
+	 */
+	solidityBuild?():
+		| SolidityBuild
+		| undefined
+		| Promise<SolidityBuild | undefined>;
 	/**
 	 * Called for each entry, in order. The lines it returns are printed under the
 	 * entry. The next entry waits for it, for 5 seconds at most, after which the
@@ -74,10 +83,11 @@ export async function loadHook(
 	if (
 		typeof hook !== 'function' &&
 		typeof (hook as NodeHook | undefined)?.onEntry !== 'function' &&
-		typeof (hook as NodeHook | undefined)?.contracts !== 'function'
+		typeof (hook as NodeHook | undefined)?.contracts !== 'function' &&
+		typeof (hook as NodeHook | undefined)?.solidityBuild !== 'function'
 	)
 		throw new Error(
-			`the hook ${specifier} must export by default an object with an onEntry or a contracts function, or a function that returns one`,
+			`the hook ${specifier} must export by default an object with an onEntry, a contracts or a solidityBuild function, or a function that returns one`,
 		);
 	return hook as HookSource;
 }

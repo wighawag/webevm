@@ -18,9 +18,11 @@ import type {
 	LogEntry,
 	NodeHook,
 	RunningNode,
+	SolidityBuild,
 	StartNodeOptions,
 } from '../src/index.js';
 import {startNode} from '../src/index.js';
+import {observe} from '../src/observe.js';
 import {
 	endless,
 	loggingHi,
@@ -482,6 +484,384 @@ test('answers in the order of the requests, as the node alone does', async () =>
 	]);
 	expect([before, between]).toEqual([1, 2]);
 	expect(after).toBeGreaterThanOrEqual(2);
+});
+
+/** A contract of one line, whose code is all `revert` on it. */
+function buildOf(creation: `0x${string}`, content: string): SolidityBuild {
+	const code = (object: string) => ({
+		object,
+		sourceMap: `${content.indexOf('revert')}:8:0:-;;`,
+		variable: [],
+	});
+	const runtime = creation.slice(2 + 20);
+	const contract = {
+		name: 'Refuser',
+		creation: code(creation),
+		deployed: code(`0x${runtime}`),
+		methodIdentifiers: {'no()': 'aabbccdd'},
+		hasReceive: false,
+		hasFallback: false,
+		payable: new Set<string>(),
+		errors: {},
+		compiledWith: 'no-optimizer' as const,
+		source: () => ({path: 'src/Refuser.sol', content}),
+	};
+	return {candidates: () => [contract]};
+}
+
+test('says where in the source a call failed, and why, to the log only', async () => {
+	const content =
+		'contract Refuser {\n  function no() external { revert(); }\n}';
+	let asked = 0;
+	const {node, wallet, deploy, printed, logged} = await start({
+		hooks: [
+			{
+				solidityBuild() {
+					asked++;
+					return buildOf(revertingWithNothing, content);
+				},
+			},
+		],
+	});
+	const to = await deploy(revertingWithNothing);
+	expect(asked).toBe(0);
+	const reply = await fetch(node.url, {
+		method: 'POST',
+		headers: {'content-type': 'application/json'},
+		body: JSON.stringify({
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'eth_call',
+			params: [{to, data: '0xaabbccdd'}, 'latest'],
+		}),
+	});
+	expect(await reply.json()).toEqual({
+		jsonrpc: '2.0',
+		id: 1,
+		error: {code: 3, message: 'execution reverted', data: '0x'},
+	});
+	// one with data costs the least a transaction may, whatever it ran: nothing tells that the second run is the same
+	await wallet.sendTransaction({to, data: '0xaabbccdd', gas: 100_000n});
+	await wallet.sendTransaction({to, gas: 100_000n});
+	const [, call, cheap, mined] = await logged(4);
+	expect(call).toHaveProperty('trace');
+	expect(cheap).not.toHaveProperty('trace');
+	expect(mined).toHaveProperty('trace');
+	await expect.poll(() => printed.length).toBe(4);
+	const at = '  at Refuser.no (src/Refuser.sol:2:28)';
+	expect(printed[1].split('\n').slice(1)).toEqual([
+		'  execution reverted',
+		'  reason: a revert without a reason',
+		at,
+	]);
+	expect(printed[2].split('\n').slice(4)).toEqual(['  reverted with no data']);
+	expect(printed[3]).toContain('Refuser has no receive or fallback function');
+});
+
+test('a transaction that used all its gas is said to have run out, and no more', async () => {
+	const {wallet, deploy, logged, printed} = await start();
+	// SSTORE(0, 1), which a call given all of the limit has the gas for, then REVERT(28, 4)
+	const to = await deploy(
+		'0x6011600a5f3960115ff360015f5563deadbeef5f526004601cfd',
+	);
+	await wallet.sendTransaction({to, gas: 100_000n});
+	await wallet.sendTransaction({to, gas: 43_110n});
+	await expect.poll(() => printed.length).toBe(3);
+	expect(printed[1]).toContain('reverted with 0xdeadbeef');
+	expect(printed[2]).toContain('gas used 43110 of 43110');
+	expect(printed[2]).toContain('reverted with no data, having used nearly all');
+	const [, reverted, spent] = await logged(3);
+	expect(reverted).toHaveProperty('trace');
+	expect(spent).not.toHaveProperty('trace');
+});
+
+test('what fails only with more gas than the transaction had is not its reason', async () => {
+	const {wallet, deploy, printed} = await start();
+	// SSTORE(0, 1), then REVERT(28, 4)
+	const inner = await deploy(
+		'0x6011600a5f3960115ff360015f5563deadbeef5f526004601cfd',
+	);
+	// calls it with all but 1/64 of its gas, and passes on what it fails with
+	const outer = await deploy(
+		`0x6026600a5f3960265ff35f5f5f5f5f73${inner.slice(2)}5af1503d5f5f3e3d5ffd`,
+	);
+	await wallet.sendTransaction({to: outer, gas: 60_000n});
+	await wallet.sendTransaction({to: outer, gas: 45_000n});
+	await expect.poll(() => printed.length).toBe(4);
+	expect(printed[2]).toContain('reverted with 0xdeadbeef');
+	// the inner call ran out, and the outer one had some left
+	expect(printed[3]).not.toContain('gas used 45000 of');
+	expect(printed[3]).not.toContain('0xdeadbeef');
+	expect(printed[3]).toContain('reverted with no data');
+});
+
+test('a reason is kept when the limit is just what the data is charged', async () => {
+	const {wallet, deploy, printed} = await start();
+	const to = await deploy(reverting);
+	const data = `0x${'11'.repeat(3000)}` as const;
+	await wallet.sendTransaction({to, data, gas: 141_000n});
+	await expect.poll(() => printed.length).toBe(2);
+	expect(printed[1]).toContain('gas used 141000 of 141000');
+	expect(printed[1]).toContain('reverted with 0xdeadbeef');
+});
+
+test('a reason is kept when an access list left the transaction just enough gas', async () => {
+	const {wallet, deploy, printed} = await start();
+	// reads slots 0 and 1, then REVERT(28, 4). The list makes the reads 4,000 cheaper, in the transaction only.
+	const to = await deploy(
+		'0x6013600a5f3960135ff35f54506001545063deadbeef5f526004601cfd',
+	);
+	const slot = (n: number) => `0x${String(n).padStart(64, '0')}` as const;
+	await wallet.sendTransaction({
+		to,
+		gas: 28_000n,
+		accessList: [{address: to, storageKeys: [slot(0), slot(1)]}],
+	});
+	await expect.poll(() => printed.length).toBe(2);
+	expect(printed[1]).toContain('FAILED transaction');
+	expect(printed[1]).not.toContain('gas used 28000 of');
+	expect(printed[1]).toContain('reverted with 0xdeadbeef');
+});
+
+test('no reason is given when nothing tells whether the gas ran out', async () => {
+	const {wallet, deploy, printed} = await start();
+	const deploying = (code: string) => {
+		const size = (code.length / 2).toString(16).padStart(2, '0');
+		return `0x60${size}600a5f3960${size}5ff3${code}` as const;
+	};
+	const digits = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+	// writes ten slots, then REVERT(28, 4)
+	const inner = await deploy(
+		deploying(
+			`${digits.map((n) => `6001600${n}55`).join('')}63deadbeef5f526004601cfd`,
+		),
+	);
+	// calls it, reads slots 0 to 5, and passes on what it failed with
+	const reads = digits.slice(0, 6).map((n) => `600${n}5450`);
+	const outer = await deploy(
+		deploying(
+			`5f5f5f5f5f73${inner.slice(2)}5af150${reads.join('')}3d5f5f3e3d5ffd`,
+		),
+	);
+	const storageKeys = digits
+		.slice(0, 6)
+		.map((n) => `0x${String(n).padStart(64, '0')}` as const);
+	// The inner call runs out, and the outer one has enough left for its reads, which the list makes
+	// cheaper. The second run has not: it runs out altogether, as it would had nothing run out before.
+	await wallet.sendTransaction({
+		to: outer,
+		gas: 258_000n,
+		accessList: [{address: outer, storageKeys}],
+	});
+	await expect.poll(() => printed.length).toBe(3);
+	expect(printed[2]).toContain('FAILED transaction');
+	expect(printed[2]).not.toContain('gas used 258000 of');
+	expect(printed[2]).not.toContain('0xdeadbeef');
+	expect(printed[2]).not.toContain('probably out of gas');
+});
+
+test('no reason is given that only comes from the second run having less gas', async () => {
+	const {wallet, deploy, printed} = await start();
+	const deploying = (code: string) => {
+		const size = (code.length / 2).toString(16).padStart(2, '0');
+		return `0x60${size}600a5f3960${size}5ff3${code}` as const;
+	};
+	// writes a slot, and succeeds
+	const inner = await deploy(deploying('60015f5500'));
+	// reads slots 0 to 5 and calls it. Reverts with 0xbad00bad when the call failed, else 0xdeadbeef.
+	const reads = [0, 1, 2, 3, 4, 5].map((n) => `600${n}5450`).join('');
+	const call = `5f5f5f5f5f73${inner.slice(2)}5af1`;
+	const at = (reads.length + call.length) / 2 + 3 + 12;
+	const outer = await deploy(
+		deploying(
+			`${reads}${call}60${at.toString(16)}5763bad00bad5f526004601cfd5b63deadbeef5f526004601cfd`,
+		),
+	);
+	const storageKeys = [0, 1, 2, 3, 4, 5].map(
+		(n) => `0x${String(n).padStart(64, '0')}` as const,
+	);
+	await wallet.sendTransaction({
+		to: outer,
+		gas: 70_000n,
+		accessList: [{address: outer, storageKeys}],
+	});
+	await expect.poll(() => printed.length).toBe(3);
+	expect(printed[2]).toContain('FAILED transaction');
+	expect(printed[2]).not.toContain('0xbad00bad');
+	// with plenty of gas the two runs agree
+	await wallet.sendTransaction({
+		to: outer,
+		gas: 200_000n,
+		accessList: [{address: outer, storageKeys}],
+	});
+	await expect.poll(() => printed.length).toBe(4);
+	expect(printed[3]).toContain('reverted with 0xdeadbeef');
+});
+
+test('a second run that something else stops does not hide the reason', async () => {
+	let mined = (_: {hash: string}) => {};
+	const calls: string[] = [];
+	const tx = {
+		hash: '0x1',
+		from: '0x2',
+		to: '0x3',
+		input: '0x',
+		value: '0x0',
+		gas: '0x9c40',
+	};
+	const entries: LogEntry[] = [];
+	const {settled} = observe(
+		{
+			onNewHead: (listener: any) => ((mined = listener), () => {}),
+			onConsoleLog: () => () => {},
+		} as any,
+		async ({method, params}: any) => {
+			if (method === 'eth_getBlockByHash')
+				return {number: '0x1', hash: '0x4', transactions: [tx]};
+			if (method === 'eth_getTransactionReceipt')
+				return {
+					status: '0x0',
+					gasUsed: '0x7530',
+					contractAddress: null,
+					logs: [],
+				};
+			calls.push(params[0].gas);
+			if (calls.length > 1)
+				throw Object.assign(new Error('header not found'), {code: -32000});
+			throw Object.assign(new Error('execution reverted'), {
+				code: 3,
+				data: '0xdeadbeef',
+				trace: {
+					frames: [{failure: 'revert', gasUsed: 10_000n}],
+					framesDropped: 0,
+					intrinsicGas: 21_000n,
+					gasUsed: 31_000n,
+				},
+			});
+		},
+		async (entry) => void entries.push(entry),
+	);
+	mined({hash: '0x4'});
+	await settled();
+	expect(calls).toEqual(['0x9c40', '0x4a38']);
+	expect(entries[0]).toMatchObject({revertData: '0xdeadbeef'});
+	expect(entries[0]).not.toHaveProperty('trace');
+});
+
+test('what a run with more gas fails with is not the reason, though it used as much', async () => {
+	let mined = (_: {hash: string}) => {};
+	const calls: string[] = [];
+	const tx = {
+		hash: '0x1',
+		from: '0x2',
+		to: '0x3',
+		input: '0x',
+		value: '0x0',
+		gas: '0x9c40',
+	};
+	const entries: LogEntry[] = [];
+	const {settled} = observe(
+		{
+			onNewHead: (listener: any) => ((mined = listener), () => {}),
+			onConsoleLog: () => () => {},
+		} as any,
+		async ({method, params}: any) => {
+			if (method === 'eth_getBlockByHash')
+				return {number: '0x1', hash: '0x4', transactions: [tx]};
+			if (method === 'eth_getTransactionReceipt')
+				return {
+					status: '0x0',
+					gasUsed: '0x7530',
+					contractAddress: null,
+					logs: [],
+				};
+			calls.push(params[0].gas);
+			// both used what the receipt says: only the second had the gas of the transaction
+			throw Object.assign(new Error('execution reverted'), {
+				code: 3,
+				data: calls.length > 1 ? '0xdeadbeef' : '0xbad00bad',
+				trace: {
+					frames: [{failure: 'revert', gasUsed: 9_000n}],
+					framesDropped: 0,
+					intrinsicGas: 21_000n,
+					gasUsed: 30_000n,
+				},
+			});
+		},
+		async (entry) => void entries.push(entry),
+	);
+	mined({hash: '0x4'});
+	await settled();
+	expect(calls).toEqual(['0x9c40', '0x4a38']);
+	expect(entries[0]).toMatchObject({revertData: '0xdeadbeef'});
+	expect(entries[0]).toHaveProperty('trace');
+});
+
+test('a broken build costs no line of the others', async () => {
+	const content = 'contract Refuser { function no() external { revert(); } }';
+	const {client, deploy, printed} = await start({
+		hooks: [
+			{
+				solidityBuild: () => ({
+					candidates() {
+						throw new Error('broken');
+					},
+				}),
+			},
+			{solidityBuild: () => buildOf(revertingWithNothing, content)},
+		],
+	});
+	const to = await deploy(revertingWithNothing);
+	await expect(client.call({to, data: '0xaabbccdd'})).rejects.toThrow();
+	await expect.poll(() => printed.length).toBe(2);
+	expect(printed[1]).toContain('at Refuser.no (src/Refuser.sol:1:');
+});
+
+test('a hook that gives no build, or a broken one, costs no reason', async () => {
+	const asked = [0, 0];
+	const {client, deploy, printed, entries} = await start({
+		hooks: [
+			{solidityBuild: () => (asked[0]++, {}) as SolidityBuild},
+			{
+				solidityBuild: () => {
+					asked[1]++;
+					return {
+						candidates() {
+							throw new Error('broken');
+						},
+					};
+				},
+			},
+		],
+	});
+	const to = await deploy(endless);
+	for (let i = 0; i < 2; i++)
+		await expect(client.call({to, gas: 50_000n})).rejects.toThrow();
+	await expect.poll(() => printed.length).toBe(3);
+	expect(printed[1]).toContain('ran out of gas');
+	expect(printed[2]).toContain('ran out of gas');
+	expect(asked).toEqual([1, 1]);
+	// a hook may serialize what it is given
+	expect(JSON.parse(JSON.stringify(entries[1]))).not.toHaveProperty('trace');
+});
+
+test('a hook whose build fails is asked no more, and costs no entry', async () => {
+	let asked = 0;
+	const {client, deploy, printed} = await start({
+		hooks: [
+			{
+				solidityBuild() {
+					asked++;
+					throw new Error('no build');
+				},
+			},
+		],
+	});
+	const to = await deploy(reverting);
+	for (let i = 0; i < 2; i++) await expect(client.call({to})).rejects.toThrow();
+	await expect.poll(() => printed.length).toBe(3);
+	expect(printed[2]).toContain('data: 0xdeadbeef');
+	expect(asked).toBe(1);
 });
 
 test('a hook that never answers is dropped, and does not hold a close', async () => {

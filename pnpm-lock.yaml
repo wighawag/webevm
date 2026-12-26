@@ -154,14 +154,14 @@ importers:
   packages/node:
     dependencies:
       '@rocketh/core':
-        specifier: ^0.32.0
-        version: 0.32.0(typescript@5.9.3)(zod@4.4.3)
+        specifier: ^0.34.0
+        version: 0.34.0(typescript@5.9.3)(zod@4.4.3)
       '@webevm/devnode':
         specifier: workspace:^
         version: link:../devnode
       evm2-wasm:
-        specifier: ^0.1.0
-        version: 0.1.0
+        specifier: ^0.2.0
+        version: 0.2.0
       webevm:
         specifier: workspace:^
         version: link:../webevm
@@ -1070,8 +1070,8 @@ packages:
       typescript:
         optional: true
 
-  '@rocketh/core@0.32.0':
-    resolution: {integrity: sha512-vaztbnXsFAR1jSdQ8BTHD3XpIgNjHZMLegpJ7GY/Bx+Kdm7M48PGYP+Xxn7HXg7XzGUqK4luSBa0G9t8rEwKvw==}
+  '@rocketh/core@0.34.0':
+    resolution: {integrity: sha512-3ZZe1vIY+nPPFoke4bYKhFvj40aQYeJfkvCVNfsyiw4NCcCExVgnCPP4PvocvEH4NRw9XAMxT4qJ0gHuq50/Fw==}
 
   '@rollup/rollup-android-arm-eabi@4.61.0':
     resolution: {integrity: sha512-dnxczajOqt0gesZlN5pGQ1s1imQVrsmCw5G2Ci4oM+0WvNz3pyRnlWrT7McoZIb8VlFwCawdmbWRmxRn7HI+VQ==}
@@ -2220,14 +2220,8 @@ packages:
     resolution: {integrity: sha512-mQw+2fkQbALzQ7V0MY0IqdnXNOeTtP4r0lN9z7AAawCXgqea7bDii20AYrIBrFd/Hx0M2Ocz6S111CaFkUcb0Q==}
     engines: {node: '>=0.8.x'}
 
-  evm-wasm-loader@0.1.0:
-    resolution: {integrity: sha512-Am0E4370W8KJ2/wVAAXrsEySBqo9y9IR2C6SBJuIAqlYz4eqK+DxdwgrH5+SAv3oqTduzeDTCeKaK/FCVoOMbg==}
-
   evm-wasm-loader@0.2.0:
     resolution: {integrity: sha512-wroFtyOZiPaMwWr1LsaqiXrz4bvzSH6OcH+Pm9aVNUL6EHDknxDOKbYJNzNBw+BvbHN7MYxo1wX+MC6qWhjzQA==}
-
-  evm2-wasm@0.1.0:
-    resolution: {integrity: sha512-TygZaswD70W65gbhrsSMx3DG/358TgDB4XFLrhFfQIpJfMkbzzzWv7A3ZCTP82KX/UIlyba+X4hwL/qdbi+/0g==}
 
   evm2-wasm@0.2.0:
     resolution: {integrity: sha512-eI3vNeNvMf0u+z1WKYtt4Zsj6/ApvC2jf2dFFd9gG/PcH/N8wApOCGBfY2+Vr8hlsVYh1gnWHenyFKGhpiUh1A==}
@@ -4833,7 +4827,7 @@ snapshots:
     optionalDependencies:
       typescript: 5.9.3
 
-  '@rocketh/core@0.32.0(typescript@5.9.3)(zod@4.4.3)':
+  '@rocketh/core@0.34.0(typescript@5.9.3)(zod@4.4.3)':
     dependencies:
       abitype: 1.3.0(typescript@5.9.3)(zod@4.4.3)
       eip-1193: 0.7.3
@@ -7164,13 +7158,7 @@ snapshots:
 
   events@3.3.0: {}
 
-  evm-wasm-loader@0.1.0: {}
-
   evm-wasm-loader@0.2.0: {}
-
-  evm2-wasm@0.1.0:
-    dependencies:
-      evm-wasm-loader: 0.1.0
 
   evm2-wasm@0.2.0:
     dependencies:
