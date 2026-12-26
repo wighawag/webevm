@@ -539,52 +539,39 @@ test('says where in the source a call failed, and why, to the log only', async (
 		id: 1,
 		error: {code: 3, message: 'execution reverted', data: '0x'},
 	});
+	// one with data costs the least a transaction may, whatever it ran: nothing tells that the second run is the same
 	await wallet.sendTransaction({to, data: '0xaabbccdd', gas: 100_000n});
-	const [, call, mined] = await logged(3);
+	await wallet.sendTransaction({to, gas: 100_000n});
+	const [, call, cheap, mined] = await logged(4);
 	expect(call).toHaveProperty('trace');
+	expect(cheap).not.toHaveProperty('trace');
 	expect(mined).toHaveProperty('trace');
-	await expect.poll(() => printed.length).toBe(3);
+	await expect.poll(() => printed.length).toBe(4);
 	const at = '  at Refuser.no (src/Refuser.sol:2:28)';
 	expect(printed[1].split('\n').slice(1)).toEqual([
 		'  execution reverted',
 		'  reason: a revert without a reason',
 		at,
 	]);
-	expect(printed[2].split('\n').slice(4)).toEqual([
-		'  reverted with no data: a revert without a reason',
-		at,
-	]);
+	expect(printed[2].split('\n').slice(4)).toEqual(['  reverted with no data']);
+	expect(printed[3]).toContain('Refuser has no receive or fallback function');
 });
 
-test('gives the reason of a mined failure from a run that used the same gas', async () => {
-	const {wallet, deploy, printed} = await start();
-	const to = await deploy(endless);
-	await wallet.sendTransaction({to, gas: 100_000n});
-	await expect.poll(() => printed.length).toBe(2);
-	expect(printed[1]).toContain(
-		`reverted with no data: ${to.toLowerCase()} ran out of gas: it had 79000`,
+test('a transaction that used all its gas is said to have run out, and no more', async () => {
+	const {wallet, deploy, logged, printed} = await start();
+	// SSTORE(0, 1), which a call given all of the limit has the gas for, then REVERT(28, 4)
+	const to = await deploy(
+		'0x6011600a5f3960115ff360015f5563deadbeef5f526004601cfd',
 	);
-});
-
-test('a transaction short of gas is explained, though it succeeds with a little more', async () => {
-	const {wallet, deploy, printed} = await start();
-	// SSTORE(0, 1): 22,106 gas to run, which a call given all of the limit has
-	const to = await deploy('0x6005600a5f3960055ff360015f5500');
-	await wallet.sendTransaction({to, gas: 30_000n});
-	await expect.poll(() => printed.length).toBe(2);
-	expect(printed[1]).toContain('ran out of gas: it had 9000');
-	// with an access list the second run costs more than the transaction did, so it says nothing
-	await wallet.sendTransaction({
-		to,
-		gas: 40_000n,
-		accessList: Array.from({length: 5}, (_, i) => ({
-			address: `0x${String(i).padStart(40, '1')}` as const,
-			storageKeys: [],
-		})),
-	});
+	await wallet.sendTransaction({to, gas: 100_000n});
+	await wallet.sendTransaction({to, gas: 43_110n});
 	await expect.poll(() => printed.length).toBe(3);
-	expect(printed[2]).toContain('FAILED transaction');
-	expect(printed[2]).not.toContain('it had');
+	expect(printed[1]).toContain('reverted with 0xdeadbeef');
+	expect(printed[2]).toContain('gas used 43110 of 43110');
+	expect(printed[2]).toContain('reverted with no data, having used nearly all');
+	const [, reverted, spent] = await logged(3);
+	expect(reverted).toHaveProperty('trace');
+	expect(spent).not.toHaveProperty('trace');
 });
 
 test('a broken build costs no line of the others', async () => {

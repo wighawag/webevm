@@ -54,23 +54,23 @@ function withTrace<T extends object>(
 	return trace ? Object.defineProperty(entry, 'trace', {value: trace}) : entry;
 }
 
-/** What a transaction pays before it runs. A client is refused one whose limit is under it. */
-function intrinsicGasOf(tx: RpcTransaction): bigint {
-	const {to, input, accessList = [], authorizationList = []} = tx;
-	const bytes = input.slice(2).match(/../g) ?? [];
-	const zeros = bytes.filter((b) => b === '00').length;
-	const creation = to ? 0 : 32_000 + 2 * Math.ceil(bytes.length / 32);
-	const keys = accessList.flatMap(({storageKeys}) => storageKeys).length;
-	return BigInt(
-		21_000 +
-			creation +
-			4 * zeros +
-			16 * (bytes.length - zeros) +
-			2_400 * accessList.length +
-			1_900 * keys +
-			25_000 * authorizationList.length,
+/** What ends a call and leaves it the gas it had not used. Anything else takes all it was given. */
+const LEAVES_GAS = ['revert', 'insufficient-balance', 'call-too-deep'];
+
+/**
+ * Whether a second run ran as the mined transaction did, which used `gasUsed`. The gas tells,
+ * and only when nothing in it ran out: what does uses all it was given wherever that was, and
+ * a second run does not cost quite the same (what an access list makes cheaper, the state other
+ * transactions of the block left, the price of gas). Nor does it tell when the transaction was
+ * charged the least for its data, and not for what it ran.
+ */
+const ranAsMined = (trace: FailureTrace, gasUsed: bigint): boolean =>
+	trace.gasUsed === gasUsed &&
+	trace.framesDropped === 0 &&
+	trace.frames[0].gasUsed + trace.intrinsicGas === gasUsed &&
+	trace.frames.every(
+		({failure}) => failure === undefined || LEAVES_GAS.includes(failure),
 	);
-}
 
 export interface Observed {
 	/** The node's `request`, reported to `onEntry`. */
@@ -177,29 +177,21 @@ export function observe(
 		}
 	}
 
-	/** The same, with what ran if that run is the same failure, which the gas it used tells. */
+	/** The same, with what ran if that run is the same failure. */
 	async function failureOfMined(
 		tx: RpcTransaction,
 		blockHash: Hex,
 		gasUsed: Hex,
 	): Promise<Pick<TransactionEntry, 'revertData' | 'trace'>> {
-		// A replay pays for the access list and does not get the cheaper reads it is for, so it
-		// can run out of gas earlier than the transaction did. What it used does not tell:
-		// running out uses all there is.
-		const hasAccessList = (tx.accessList?.length ?? 0) > 0;
 		const isSame = ({trace}: {trace?: FailureTrace}) =>
-			trace?.gasUsed === BigInt(gasUsed) &&
-			!(
-				hasAccessList &&
-				trace.frames.some(({failure}) => failure === 'out-of-gas')
-			);
+			trace !== undefined && ranAsMined(trace, BigInt(gasUsed));
 		const first = await runAgain(tx, blockHash, tx.gas);
 		if (isSame(first)) return first;
+		// It ran out of gas. What a run with more fails with, if it does, comes later.
+		if (BigInt(gasUsed) === BigInt(tx.gas)) return {revertData: '0x'};
 		// A call has all of its gas to run with, a transaction what its data leaves.
-		// With more it may fail for another reason, or not at all.
-		const left =
-			BigInt(tx.gas) - (first.trace?.intrinsicGas ?? intrinsicGasOf(tx));
-		if (left > 0n) {
+		const left = BigInt(tx.gas) - (first.trace?.intrinsicGas ?? 0n);
+		if (first.trace && left > 0n) {
 			const second = await runAgain(tx, blockHash, `0x${left.toString(16)}`);
 			if (isSame(second)) return second;
 		}
