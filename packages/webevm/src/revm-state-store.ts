@@ -465,12 +465,10 @@ export class SimpleStateManagerStore implements StateStore {
 		// docs/spikes/revm-history-records-carry-called-code/measurements.md). The
 		// default engine writes code only where a creation or an EIP-7702
 		// authorization sets it, never for a call, and with this neither does revm.
-		// (Two differences between the engines' records are left, both under EIP-7702.
-		// The default engine writes the 23-byte designator again when an authorization
-		// names the target the authority already has, and so records it; revm does
-		// not. And a delegation CLEARED on revm writes nothing here at all, which is a
-		// defect of its own: work/notes/observations/
-		// 2026-12-17-revm-a-cleared-eip-7702-delegation-leaves-the-designator-in-the-code-map.md.)
+		// (One difference between the engines' records is left, under EIP-7702. The default
+		// engine writes the 23-byte designator again when an authorization names the target
+		// the authority already has, and so records it; revm does not.) A delegation that is
+		// CLEARED sends no code here: `setAccountAt` drops the account's (ADR 0026).
 		//
 		// The test is the account's code HASH, not the bytes: an account that keeps
 		// its hash keeps its code, since whatever states a non-empty hash also holds
@@ -527,9 +525,8 @@ export class SimpleStateManagerStore implements StateStore {
 		// upstream (`SimpleStateManager` sets the key to `undefined`) and this store
 		// must leave the node's state in the shape the default engine leaves it: a
 		// `delete` would let an overlay-free account map answer from nothing while a
-		// tombstone answers "absent", and `dumpState` skips both. The account's CODE is
-		// deliberately left where it is, again matching upstream, which never removes
-		// it either; nothing reads it, since revm asks for code by HASH.
+		// tombstone answers "absent", and `dumpState` skips both. The account's CODE goes
+		// with it, in the state manager (ADR 0026).
 		//
 		// THE STORAGE HALF IS NOT DONE HERE and must not be: the binding sends
 		// `clearStorage` for this account IMMEDIATELY BEFORE this call, for a

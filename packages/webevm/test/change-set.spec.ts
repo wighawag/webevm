@@ -75,7 +75,7 @@ test('the change set records every changed key with its previous value (default 
 	expect(w.secondAddressWrote).toBe(true);
 	expect(w.missingCodeRecord).toEqual({[w.c]: null});
 	expect(w.missingCodeWrote).toBe(true);
-	expect(w.recreatedRecord).toEqual({[w.b]: w.code2});
+	expect(w.recreatedRecord).toEqual({[w.b]: null}); // its code had gone with it
 
 	await h.dispose();
 });

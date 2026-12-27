@@ -483,7 +483,8 @@ async function engineSeamHonestyChecks(): Promise<Record<string, unknown>> {
 	// CREATED it: a `SELFDESTRUCT` on any older contract only moves its balance.
 	// The init code is `PUSH1 2a, PUSH1 00, SSTORE` (slot 0 = 42) then `PUSH20
 	// <beneficiary>, SELFDESTRUCT` — it writes storage and dies without deploying
-	// any code, so what is left to observe is the storage and nothing else.
+	// any code, so what is left to observe is the storage and nothing else. That a contract's
+	// CODE goes with it is in left-code.spec.ts, on one that had some.
 	const SD_BENEFICIARY = '0x0000000000000000000000000000000000004444';
 	const SD_INIT = `0x602a60005573${SD_BENEFICIARY.slice(2)}ff` as const;
 	for (const mode of ['none', 'trie'] as const) {
@@ -510,8 +511,8 @@ async function engineSeamHonestyChecks(): Promise<Record<string, unknown>> {
 		const rcpt = await pub.waitForTransactionReceipt({hash});
 		const destroyed = rcpt.contractAddress!;
 		out[`selfdestructStatus.${mode}`] = rcpt.status;
-		// It really was destroyed rather than merely emptied: no code, no balance, and
-		// the beneficiary holds what it carried.
+		// It really was destroyed rather than merely emptied: no balance, and the
+		// beneficiary holds what it carried. (It never had code to lose.)
 		out[`selfdestructCode.${mode}`] = String(
 			await n.request({method: 'eth_getCode', params: [destroyed, 'latest']}),
 		);
