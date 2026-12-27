@@ -478,6 +478,30 @@ test('shows the marked line whole, and no indentation that all have', async ({
 	).toMatch(/^ {8}result/);
 });
 
+test('keeps the marked line in line with the others, on a wide screen and a narrow one', async ({
+	app,
+}) => {
+	await open(app, 'Store', 'run', RUN);
+	for (const width of [1500, 1280, 900, 600, 360]) {
+		await app.setViewportSize({width, height: 700});
+		// both are statements of one function
+		await expect
+			.poll(() =>
+				marked(app).evaluate((row) => {
+					const start = (line: Element) => {
+						const code = line.querySelector('code')!;
+						const range = document.createRange();
+						range.selectNodeContents(code);
+						range.setStart(code, 1);
+						return range.getClientRects()[0].left;
+					};
+					return Math.abs(start(row) - start(row.previousElementSibling!));
+				}),
+			)
+			.toBeLessThan(1.5);
+	}
+});
+
 test('calls contracts without a source what the app calls them', async ({
 	app,
 }) => {

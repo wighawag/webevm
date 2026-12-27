@@ -135,8 +135,14 @@ export class Code {
 		// What its function is indented by takes no room. The lines are scrolled by it, and
 		// the marked one, which stays in place and is wrapped, is without it.
 		const least = this.#functionOf(marked);
+		const room = widthOf(least, least.indent);
 		marked.space.textContent = marked.indent.slice(least.indent.length);
-		this.element.scrollLeft = widthOf(least, least.indent);
+		this.element.scrollLeft = room;
+		if (Math.abs(this.element.scrollLeft - room) > 1) {
+			// lines that fit are not scrolled, and then none is without its indentation
+			this.element.scrollLeft = 0;
+			marked.space.textContent = marked.indent;
+		}
 		// only this box moves, never the page around it
 		const {offsetTop, offsetHeight} = marked.row;
 		const {scrollTop, clientHeight} = this.element;
