@@ -578,6 +578,35 @@ test('stops what is under way when it is closed while it loads', async ({
 	await expect(app.locator('.webevm-debugger')).toHaveCount(0);
 });
 
+test('keeps Escape to itself while it loads, and when it cannot show it', async ({
+	app,
+}) => {
+	await app.evaluate(async () => {
+		const scope = globalThis as any;
+		scope.heard = [];
+		document.addEventListener('keydown', (event) =>
+			scope.heard.push(event.key),
+		);
+		scope.app = await scope.start();
+		scope.hash = await scope.app.transact('Game', 'fine');
+		void scope.app.show(
+			{transaction: scope.hash},
+			{hangs: 'debug_traceTransaction'},
+		);
+	});
+	await expect(app.locator('dialog')).toBeVisible();
+	await app.keyboard.press('Escape');
+	await expect(app.locator('dialog')).toHaveCount(0);
+	await app.evaluate(() => {
+		const scope = globalThis as any;
+		return scope.app.show({transaction: scope.hash}, {chainId: 1});
+	});
+	await expect(app.getByRole('alert')).toBeVisible();
+	await app.keyboard.press('Escape');
+	await expect(app.locator('dialog')).toHaveCount(0);
+	expect(await app.evaluate(() => (globalThis as any).heard)).toEqual([]);
+});
+
 test('says what is wrong, and what to do about it', async ({app}) => {
 	const said = (more: object, transaction?: string) =>
 		app.evaluate(

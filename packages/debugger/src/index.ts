@@ -139,6 +139,13 @@ export function openDebugger(options: DebuggerOptions): Debugger {
 	);
 	const header = el('header', {}, el('h2', {}, 'Debugger'), button);
 	root.append(header, waiting);
+	let onKey: ((event: KeyboardEvent) => void) | undefined;
+	root.addEventListener('keydown', (event) => {
+		onKey?.(event);
+		// it is for this debugger alone, from the start: Escape while it loads is not for a
+		// modal of the app behind
+		event.stopPropagation();
+	});
 	// What is done in it is no business of the app behind: a modal there would take a click
 	// or a focus here for one outside itself, and close.
 	for (const type of [
@@ -170,11 +177,7 @@ export function openDebugger(options: DebuggerOptions): Debugger {
 			if (isClosed) return opened.close();
 			session = opened;
 			const panel = new Panel(opened, close, nameOf(names));
-			root.addEventListener('keydown', (event) => {
-				panel.onKey(event);
-				// it is for this debugger alone, not for the app behind it
-				event.stopPropagation();
-			});
+			onKey = (event) => panel.onKey(event);
 			const isFocused = mayFocus();
 			// in the page first: a line can only be scrolled to where it is laid out
 			root.replaceChildren(...panel.elements);
