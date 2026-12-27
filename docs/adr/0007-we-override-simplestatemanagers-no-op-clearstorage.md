@@ -66,3 +66,7 @@ The original wording, for the record: when upstream fixes it and we bump past th
 `@ethereumjs/statemanager` 10.1.3 gave `SimpleStateManager.clearStorage` a body that clears the account's storage, so the bug this ADR works around is gone upstream. Our override stays, for a different reason: the storage it clears is ours (ADR 0009), not the map upstream's method knows about. `deleteAccount` still leaves storage behind upstream, so that half is unchanged.
 
 10.2.0 then replaced the checkpoint copies with an undo log and removed the `checkpointSync()` hook our subclass overrode. `OverlayStorageStateManager` now owns `checkpoint`, `commit`, `revert` and the meaning of its stacks outright, and overrides the synchronous storage accessors 10.2 added. `test/state-manager-contract.spec.ts` lists what is still inherited and why each member is safe.
+
+## Amended 2026-12-27: the code goes with the account too
+
+`deleteAccount` left the account's CODE in the code map, as upstream does. It no longer does, on any engine: see [ADR 0026](0026-an-accounts-code-goes-with-it.md).

@@ -112,7 +112,10 @@ const collected: Record<string, unknown>[] = [];
  * change that grows it, and say why in the changeset. A red assertion here means
  * either that or an accidental import into the core graph.
  *
- * RE-PINNED THIRTY-NINE TIMES SINCE. Most recent first:
+ * RE-PINNED FORTY TIMES SINCE. Most recent first:
+ *
+ * 543.9 -> 546.3 KB raw / 167.5 -> 168.4 KB gzip, by reading what webevm 0.18 saved with code
+ * left in it (ADR 0026).
  *
  * 538.6 -> 543.9 KB raw / 164.9 -> 167.5 KB gzip, by what undoes the work of an engine that
  * failed (ADR 0025), and the precompile at 0x0a (`src/kzg.ts`, 2.2 KB raw / 1.5 KB gzip), whose
@@ -582,7 +585,7 @@ const collected: Record<string, unknown>[] = [];
  * read 424.7. Run `pnpm build` before trusting this test, which is why the repo's
  * `verify` is `format:check && build && test`, in that order.
  */
-const DEFAULT_ENTRY_BASELINE = {rawKB: 543.9, gzipKB: 167.5};
+const DEFAULT_ENTRY_BASELINE = {rawKB: 546.3, gzipKB: 168.4};
 const GZIP_SLACK = 1.01;
 
 // Build + serve once for the whole file (the cut contains all backends).
