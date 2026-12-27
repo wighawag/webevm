@@ -95,6 +95,11 @@ jobs:
       - name: devnode tests, revm specs on evm2
         run: pnpm --filter @webevm/devnode test:evm2 --project=${{ matrix.browser }}
 
+      # @webevm/debugger: the page over webevm in the same tab, under a strict
+      # content security policy.
+      - name: debugger tests
+        run: pnpm --filter @webevm/debugger exec playwright test --project=${{ matrix.browser }}
+
       # @webevm/node runs in Node, not in a browser, so one leg of the matrix is enough.
       - name: node tests
         if: matrix.browser == 'chromium'
