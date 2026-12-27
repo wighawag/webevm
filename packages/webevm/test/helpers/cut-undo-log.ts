@@ -109,20 +109,17 @@ async function check(engine: string, saved: any) {
 	out.fromBase = recordsOf(await again.dumpState());
 	out.fromBaseReads = await readsOf(askOf(again));
 
-	// a block that failed after its first transaction: what that one wrote is not of the next
+	// a block that leaves one out: what waits writes nothing, there or in the undo record
 	const manual = await make({miningConfig: {type: 'manual'}});
 	const ask = askOf(manual);
 	await ask('evm_setCode', COUNTS, '0x5f54600101805f555f5260205ff3');
 	await ask('eth_sendRawTransaction', saved.chain.raws[0]);
-	// a nonce that never comes: the block is refused, with the first one's writes left
-	await ask('eth_sendRawTransaction', saved.chain.raws[2]);
-	out.refused = await manual.mine().then(
-		() => 'mined',
-		(e) => e.message.slice(0, 14),
-	);
+	await ask('eth_sendRawTransaction', saved.chain.raws[2]); // after a gap
+	await manual.mine();
+	out.leftOut = recordsOf(await manual.dumpState());
 	await ask('eth_sendRawTransaction', saved.chain.raws[1]);
 	await manual.mine();
-	out.afterRefused = recordsOf(await manual.dumpState());
+	out.filled = recordsOf(await manual.dumpState());
 	for (const n of [node, loaded, fromLog, again, manual]) await n.dispose();
 	return out;
 }

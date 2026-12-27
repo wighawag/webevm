@@ -16,7 +16,7 @@ Such an engine leaves its work half done. The default one leaves the checkpoints
 
 **The error says that it is no revert**, with code `-32000`: `the engine (…) failed on transaction 0x…: … This is not a revert, and nothing it wrote was kept.` A client that retries on `-32603` would only repeat it.
 
-**The transaction is dropped.** It would fail every block it is in. `mine()` fails and names it. The others go back to the queue, but for the later ones of the same sender, whose nonce can no longer come, and which `mine()` would refuse. One that had taken the place of a waiting transaction gives it back. Interval mining has nobody to tell: it leaves the transaction out, mines the others, and lets those later ones wait, as it does for any it cannot run (ADR 0022).
+**The transaction is dropped.** It would fail every block it is in. `mine()` fails and names it. The others go back to the queue, but for the later ones of the same sender, whose nonce can no longer come, and which `mine()` would refuse. (Since [ADR 0027](0027-mining-is-turned-on-and-off-and-a-queue-mines-what-can-run.md) those wait too: `mine()` refuses nothing.) One that had taken the place of a waiting transaction gives it back. Interval mining has nobody to tell: it leaves the transaction out, mines the others, and lets those later ones wait, as it does for any it cannot run (ADR 0022).
 
 **Failing is not refusing.** An engine also throws to refuse a transaction before it runs it (`Engine.transact`), and that keeps its own words. The built-in engines say which it is (`EngineFailure`). One given by a consumer that leaves a checkpoint open has failed.
 
