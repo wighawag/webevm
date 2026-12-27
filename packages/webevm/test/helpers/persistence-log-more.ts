@@ -396,7 +396,60 @@ export async function runMorePersistenceLogChecks(
 			await a.dispose();
 			return {calls, diff};
 		})();
-		return {reads, startup, untagged};
+		// What REPLACES the chain, after an earlier write failed, is a change like any
+		// other: it fails when it is not saved, and a read that failed to save meanwhile
+		// does not keep it from trying.
+		const replaced: Record<string, unknown> = {};
+		for (const how of ['evm_revert', 'loadState'] as const)
+			for (const store of ['still fails', 'works again'] as const) {
+				const mem = new MemoryLog();
+				const a = await node(mem);
+				const send = async (nonce: number) =>
+					a.request({
+						method: 'eth_sendRawTransactionSync',
+						params: [await signed(nonce)],
+					});
+				await send(0);
+				const id = await a.request({method: 'evm_snapshot', params: []});
+				const dump = await a.dumpState();
+				await send(1);
+				mem.failNextAppend = true;
+				await send(2).catch(() => {});
+				// a read, whose write fails too
+				mem.failCompactions = store === 'still fails' ? 3 : 1;
+				await a.request({method: 'eth_blockNumber', params: []});
+				const c0 = mem.calls.length;
+				const answer = await (
+					how === 'loadState'
+						? a.loadState(dump)
+						: a.request({method: 'evm_revert', params: [id]})
+				).then(
+					(out) => String(out),
+					(e) => String(e?.message ?? e).slice(0, 18),
+				);
+				const calls = mem.calls.slice(c0).map((c) => c.replace(/ \d+$/, ''));
+				// a read after it is a read: it answers, though its write fails as well
+				const read = await a
+					.request({method: 'eth_blockNumber', params: []})
+					.catch((e) => String(e?.message ?? e));
+				// the store works again: one that failed is still owed, and the next change saves it
+				mem.failCompactions = 0;
+				if (store === 'still fails')
+					await a
+						.request({
+							method: 'evm_setBalance',
+							params: [`0x${'99'.repeat(20)}`, '0x1'],
+						})
+						.catch(() => {});
+				replaced[`${how}, the store ${store}`] = {
+					answer,
+					calls,
+					read,
+					diff: await reloadDiff(a, mem.fork()),
+				};
+				await a.dispose();
+			}
+		return {reads, startup, untagged, replaced};
 	})();
 
 	// ---- the receipts digest covers execution, not the serialisation ----

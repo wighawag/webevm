@@ -571,6 +571,8 @@ const collected: Record<string, unknown>[] = [];
  * tree-shaken, `evm.js` importing it statically). The 0.1 KB is the state
  * manager refusing an unbalanced commit or revert. Still zero bytes of any wasm engine.
  *
+ * A revert after a save that failed is saved: 546.3 -> 546.4 KB raw, all `node.ts`.
+ *
  * Raw bytes are esbuild-deterministic, so that bound is exact. The gzip bound
  * carries 1% of slack because the zlib shipped with different Node builds does
  * not compress byte-identically, which is noise rather than growth.
@@ -585,7 +587,7 @@ const collected: Record<string, unknown>[] = [];
  * read 424.7. Run `pnpm build` before trusting this test, which is why the repo's
  * `verify` is `format:check && build && test`, in that order.
  */
-const DEFAULT_ENTRY_BASELINE = {rawKB: 546.3, gzipKB: 168.4};
+const DEFAULT_ENTRY_BASELINE = {rawKB: 546.4, gzipKB: 168.4};
 const GZIP_SLACK = 1.01;
 
 // Build + serve once for the whole file (the cut contains all backends).

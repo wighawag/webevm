@@ -288,6 +288,24 @@ function assertMore(m: Record<string, any>) {
 		'compact 1',
 	]);
 	expect(s.untagged.diff).toBeUndefined();
+	// A revert or a `loadState` is saved, or fails, whatever failed before it.
+	for (const [how, answer] of [
+		['evm_revert', 'true'],
+		['loadState', 'undefined'],
+	]) {
+		expect(s.replaced[`${how}, the store works again`]).toEqual({
+			answer,
+			calls: ['compact'],
+			read: '0x1',
+			diff: undefined,
+		});
+		expect(s.replaced[`${how}, the store still fails`]).toEqual({
+			answer: 'QuotaExceededError',
+			calls: ['compact', 'compact failed'],
+			read: '0x1',
+			diff: undefined,
+		});
+	}
 
 	// The receipts digest covers execution, not how a receipt is serialised.
 	expect(m.digest).toEqual({

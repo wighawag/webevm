@@ -1178,6 +1178,16 @@ export async function createNodeWithInternals(
 	 */
 	let compactionNeeded = false;
 	/**
+	 * The job running now changed the state in a way no record describes. Kept apart
+	 * from {@link compactionNeeded}, which an earlier write that failed may have set
+	 * already: a revert after one passed for a read, and answered yes unsaved.
+	 */
+	let changedUnrecorded = false;
+	function needsBaseDump(): void {
+		compactionNeeded = true;
+		changedUnrecorded = true;
+	}
+	/**
 	 * THE STORE HOLDS NO BASE DUMP OF THIS CHAIN YET (it was empty, another
 	 * chain's, or an untagged one), and nothing has changed since this node
 	 * opened it, so nothing was written: opening a store and reading it leaves
@@ -2142,7 +2152,7 @@ export async function createNodeWithInternals(
 				}
 			} else {
 				undo.keep();
-				if (executed && !replay) compactionNeeded = true;
+				if (executed && !replay) needsBaseDump();
 			}
 			putBack();
 			throw asQueue && !(e instanceof RpcError)
@@ -6014,8 +6024,11 @@ export async function createNodeWithInternals(
 	async function logged<T>(job: () => Promise<T>): Promise<T> {
 		if (logAdapter === undefined) return job();
 		const neededBefore = compactionNeeded;
+		changedUnrecorded = false;
 		const changed = () =>
-			journal.length > 0 || (compactionNeeded && !neededBefore);
+			journal.length > 0 ||
+			changedUnrecorded ||
+			(compactionNeeded && !neededBefore);
 		let out: T;
 		try {
 			out = await job();
@@ -6152,7 +6165,7 @@ export async function createNodeWithInternals(
 			(args.method === 'evm_revert' || args.method === 'anvil_revert') &&
 			out === true
 		)
-			compactionNeeded = true;
+			needsBaseDump();
 		return out;
 	}
 
@@ -6164,7 +6177,7 @@ export async function createNodeWithInternals(
 				await loadState(state);
 			} finally {
 				// Even a load that failed part way may have written state.
-				compactionNeeded = true;
+				needsBaseDump();
 			}
 		});
 	}
