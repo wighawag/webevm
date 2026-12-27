@@ -32,6 +32,24 @@ function linesOf(text: string): (string | HTMLElement)[][] {
 /** How many files are kept as they were drawn: a step may go between two. */
 const KEPT = 6;
 
+interface Line {
+	row: HTMLElement;
+	/** Holds what it is indented by, or less of it. */
+	space: HTMLElement;
+	indent: string;
+	/** Whether a function starts on it. */
+	isHeader: boolean;
+}
+
+/** How wide an indentation is on the screen, tabs and all. */
+function widthOf({space}: Line, indent: string): number {
+	const before = space.textContent;
+	space.textContent = indent;
+	const {width} = space.getBoundingClientRect();
+	space.textContent = before;
+	return width;
+}
+
 export class Code {
 	readonly element = el('div', {
 		class: 'wd-code',
@@ -39,21 +57,30 @@ export class Code {
 		'aria-label': 'Source',
 		tabindex: '0',
 	});
-	readonly #drawn = new Map<string, HTMLElement[]>();
+	readonly #drawn = new Map<string, Line[]>();
 	#text: string | undefined;
-	#rows: HTMLElement[] = [];
-	#marked: HTMLElement | undefined;
+	#lines: Line[] = [];
+	/** Counted from 0. */
+	#marked = -1;
 
 	constructor() {
 		// a phone that is turned keeps its line in sight
 		new ResizeObserver(() => this.#reveal()).observe(this.element);
 	}
 
-	#draw(text: string): HTMLElement[] {
+	#draw(text: string): Line[] {
 		const rows =
 			this.#drawn.get(text) ??
-			linesOf(text.replace(/\r\n?/g, '\n')).map((parts, index) =>
-				el(
+			linesOf(text.replace(/\r\n?/g, '\n')).map((parts, index): Line => {
+				const [first] = parts;
+				const indent =
+					typeof first === 'string' ? /^[ \t]*/.exec(first)![0] : '';
+				const rest =
+					typeof first === 'string'
+						? [first.slice(indent.length), ...parts.slice(1)]
+						: parts;
+				const space = el('span', {}, indent);
+				const row = el(
 					'div',
 					{class: 'wd-line'},
 					el(
@@ -61,9 +88,14 @@ export class Code {
 						{class: 'wd-number', 'aria-hidden': 'true'},
 						`${index + 1}`,
 					),
-					el('code', {}, ...parts),
-				),
-			);
+					el('code', {}, space, ...rest),
+				);
+				const isHeader =
+					/^(function|constructor|modifier|receive|fallback)\b/.test(
+						row.lastElementChild!.textContent!.trimStart(),
+					);
+				return {row, space, indent, isHeader};
+			});
 		// the last one used is the last in it
 		this.#drawn.delete(text);
 		this.#drawn.set(text, rows);
@@ -76,21 +108,37 @@ export class Code {
 	show(text: string, line: number, kind: 'failed' | 'here' | 'called') {
 		if (this.#text !== text) {
 			this.#text = text;
-			this.#rows = this.#draw(text);
-			this.element.replaceChildren(...this.#rows);
+			this.#unmark();
+			this.#lines = this.#draw(text);
+			this.element.replaceChildren(...this.#lines.map(({row}) => row));
 		}
-		this.#marked?.removeAttribute('aria-current');
-		this.#marked?.removeAttribute('data-kind');
-		this.#marked = this.#rows[line - 1];
-		this.#marked?.setAttribute('aria-current', 'true');
-		this.#marked?.setAttribute('data-kind', kind);
+		this.#unmark();
+		this.#marked = line - 1;
+		const marked = this.#lines[this.#marked]?.row;
+		marked?.setAttribute('aria-current', 'true');
+		marked?.setAttribute('data-kind', kind);
 		this.#reveal();
 	}
 
+	#unmark() {
+		const marked = this.#lines[this.#marked];
+		this.#marked = -1;
+		if (!marked) return;
+		marked.row.removeAttribute('aria-current');
+		marked.row.removeAttribute('data-kind');
+		marked.space.textContent = marked.indent;
+	}
+
 	#reveal() {
-		if (!this.#marked) return;
+		const marked = this.#lines[this.#marked];
+		if (!marked) return;
+		// What its function is indented by takes no room. The lines are scrolled by it, and
+		// the marked one, which stays in place and is wrapped, is without it.
+		const least = this.#functionOf(marked);
+		marked.space.textContent = marked.indent.slice(least.indent.length);
+		this.element.scrollLeft = widthOf(least, least.indent);
 		// only this box moves, never the page around it
-		const {offsetTop, offsetHeight} = this.#marked;
+		const {offsetTop, offsetHeight} = marked.row;
 		const {scrollTop, clientHeight} = this.element;
 		const margin = Math.min(clientHeight / 4, 4 * offsetHeight);
 		if (
@@ -100,11 +148,23 @@ export class Code {
 			this.element.scrollTop = offsetTop - clientHeight / 3;
 	}
 
+	/** The line its function starts on, or itself when it is in none. */
+	#functionOf(marked: Line): Line {
+		return (
+			this.#lines
+				.slice(0, this.#marked)
+				.findLast(
+					({isHeader, indent}) =>
+						isHeader && indent.length < marked.indent.length,
+				) ?? marked
+		);
+	}
+
 	/** Says why there is nothing to show. */
 	say(...why: (string | HTMLElement)[]) {
 		this.#text = undefined;
-		this.#rows = [];
-		this.#marked = undefined;
+		this.#unmark();
+		this.#lines = [];
 		this.element.replaceChildren(el('div', {class: 'wd-empty'}, ...why));
 	}
 }

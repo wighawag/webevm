@@ -11,7 +11,7 @@ import {openDebugger} from '@webevm/debugger';
 import '@webevm/debugger/style.css';
 
 const debug = openDebugger({
-	request: (args) => provider.request(args), // any EIP-1193 provider
+	request: (args) => node.request(args), // your app's own node
 	transaction: hash,
 	sources, // see below
 	onClose: () => {},
@@ -22,6 +22,10 @@ debug.close();
 It is a dialog over the page, or goes in an `element` you give it. For a call that was refused before it was sent, as most are when a wallet estimates its gas, give `call: {from, to, data}` in place of `transaction`: it is run again on the chain as it is now.
 
 **It changes nothing on the chain.** It reads, and asks for traces.
+
+**`request` asks your app's own node, not the wallet of the user**: a wallet may refuse the methods that trace, or ask the user about them. Its second argument is `{signal}`, aborted when the debugger is closed, with which it can stop a download. `chainId` makes it refuse a node of another chain, and say so.
+
+`names` gives your contracts a name by address, `{[address]: 'Game (proxy)'}` or a function, for those without a source, such as a proxy.
 
 ## What the node needs
 
@@ -47,6 +51,8 @@ import {sources} from './generated/solidity-debug/index.js';
 
 if (sources) openDebugger({request, transaction, sources}); // not in production
 ```
+
+Run it after each compilation, or with `--watch` beside your development server, which then reloads the page. A contract that is not the one the sources are of is said to be so.
 
 Import `@webevm/debugger` only when a person asks for it: with its WebAssembly it is about 235 kB compressed.
 

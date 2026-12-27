@@ -129,6 +129,7 @@ dialog.webevm-debugger::backdrop {
 	overflow: auto;
 	overscroll-behavior: contain;
 	border-block: 1px solid var(--wd-line);
+	container-type: inline-size;
 	font: 13px/1.6 var(--wd-mono);
 	tab-size: 4;
 }
@@ -139,6 +140,21 @@ dialog.webevm-debugger::backdrop {
 	display: flex;
 	width: max-content;
 	min-width: 100%;
+}
+/* it can be read whole, and stays in sight when the others are moved sideways */
+.webevm-debugger .wd-line[aria-current] {
+	position: sticky;
+	inset-inline-start: 0;
+	z-index: 1;
+	width: 100cqw;
+	min-width: 0;
+}
+.webevm-debugger .wd-line[aria-current] code {
+	flex: 1;
+	min-width: 0;
+	padding-inline-end: 10px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }
 .webevm-debugger .wd-line code {
 	padding-inline: 10px 24px;

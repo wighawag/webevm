@@ -431,6 +431,150 @@ test('says what a provider throws, an error or not', async ({app}) => {
 	await expect(app.getByRole('button', {name: 'Close'})).toBeFocused();
 });
 
+test('shows the marked line whole, and no indentation that all have', async ({
+	app,
+}) => {
+	await app.setViewportSize({width: 360, height: 700});
+	await open(app, 'Store', 'run', RUN);
+	const look = () =>
+		marked(app).evaluate((row) => {
+			const box = row.closest('.wd-code')!.getBoundingClientRect();
+			const range = document.createRange();
+			const text = row.querySelector('code')!;
+			range.selectNodeContents(text);
+			const words = [...range.getClientRects()].filter(({width}) => width > 0);
+			// where the text of the line before it starts
+			const near = row.previousElementSibling!.querySelector('code')!;
+			range.selectNodeContents(near);
+			range.setStart(near, 1);
+			return {
+				text: text.textContent,
+				isWhole: words.every(
+					({left, right}) => left >= box.left && right <= box.right,
+				),
+				before: range.getBoundingClientRect().left - box.left,
+			};
+		});
+	const failed = await look();
+	expect(failed).toMatchObject({
+		text: '    if (far) revert Bad(result, who); // run 6',
+		isWhole: true,
+	});
+	// the number, the space before the text, and one level of indentation
+	expect(failed.before).toBeLessThan(95);
+	// a longer one, which is wrapped
+	await app.keyboard.press('b');
+	await expect
+		.poll(async () => (await look()).text)
+		.toMatch(/^ {4}result .* run 5$/);
+	expect((await look()).isWhole).toBe(true);
+	await app.keyboard.press('f');
+	await expect.poll(async () => (await look()).text).toBe(failed.text);
+	// what is not marked any more has its indentation again
+	expect(
+		await marked(app).evaluate(
+			(row) => row.previousElementSibling!.querySelector('code')!.textContent,
+		),
+	).toMatch(/^ {8}result/);
+});
+
+test('calls contracts without a source what the app calls them', async ({
+	app,
+}) => {
+	await app.evaluate(async () => {
+		const scope = globalThis as any;
+		const node = (scope.app = await scope.start());
+		const transaction = await node.transact('Game', 'nestedRequire', [1000]);
+		const {Game, Vault} = node.places;
+		await node.show(
+			{transaction},
+			{
+				without: ['Proxy', 'Vault'],
+				names: {
+					[Game]: 'Game (proxy)',
+					[`0x${Vault.slice(2).toUpperCase()}`]: 'Vault',
+				},
+			},
+		);
+	});
+	await expect(list(app, 'Calls').getByRole('button')).toHaveText([
+		/^Vaultno source$/,
+		/^Game\.nestedRequireline/,
+		/^Game \(proxy\)no source$/,
+	]);
+	await expect(app.locator('.wd-code')).toContainText(
+		'write the sources again',
+	);
+	await expect(app.locator('.wd-file')).toHaveText(/^Vault, 0x/);
+});
+
+test('goes into what a proxy calls', async ({app}) => {
+	for (const without of [[], ['Proxy']]) {
+		await app.evaluate(async (without) => {
+			const scope = globalThis as any;
+			const node = (scope.app = await scope.start());
+			await node.show(
+				{transaction: await node.transact('Game', 'fine')},
+				{without},
+			);
+		}, without);
+		const inGame = list(app, 'Calls').getByRole('button', {
+			name: /^Game\.fine/,
+		});
+		for (let i = 0; i < 12 && !(await inGame.count()); i++) {
+			// never a stop in code that has no source
+			await expect(marked(app)).toHaveCount(1);
+			await app.keyboard.press('i');
+			await app.waitForTimeout(60);
+		}
+		await expect(inGame).toHaveCount(1);
+		await app.evaluate(() => (globalThis as any).app.close());
+	}
+});
+
+test('stops what is under way when it is closed while it loads', async ({
+	app,
+}) => {
+	const seen = await app.evaluate(async () => {
+		const scope = globalThis as any;
+		const node = (scope.app = await scope.start());
+		const transaction = await node.transact('Game', 'fine');
+		const ready = node.show({transaction}, {hangs: 'debug_traceTransaction'});
+		await new Promise((done) => setTimeout(done, 100));
+		const waiting = document.querySelector('.wd-waiting')!.textContent;
+		node.close();
+		await ready;
+		return {waiting, asked: node.asked.at(-1), stopped: node.stopped()};
+	});
+	expect(seen).toEqual({
+		waiting: expect.stringContaining('Reading the transaction'),
+		asked: 'debug_traceTransaction',
+		stopped: 1,
+	});
+	await expect(app.locator('.webevm-debugger')).toHaveCount(0);
+});
+
+test('says what is wrong, and what to do about it', async ({app}) => {
+	const said = (more: object, transaction?: string) =>
+		app.evaluate(
+			async ([more, transaction]) => {
+				const node = await (globalThis as any).start();
+				const hash = transaction ?? (await node.transact('Game', 'fine'));
+				await node.show({transaction: hash}, more);
+				const text = document.querySelector('[role=alert]')!.textContent;
+				node.close();
+				return text;
+			},
+			[more, transaction] as const,
+		);
+	expect(await said({chainId: 1})).toMatch(
+		/chain 31337.*chain 1.*Point the debugger/,
+	);
+	expect(await said({}, `0x${'1'.repeat(64)}`)).toMatch(
+		/does not know.*wait until it is mined/,
+	);
+});
+
 test('has one column in a narrow place, and scrolls as one on a low screen', async ({
 	app,
 }) => {

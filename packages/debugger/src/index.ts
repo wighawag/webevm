@@ -36,8 +36,16 @@ export type Subject =
 	| {recorded: Recorded | Promise<Recorded>};
 
 export type DebuggerOptions = Subject & {
-	/** The `request` of the app's EIP-1193 provider. Not needed with `recorded`. */
-	request?: (args: {method: string; params?: any}) => Promise<unknown>;
+	/** Asks the app's own node, not the wallet of the user. Not needed with `recorded`. */
+	request?: (
+		args: {method: string; params?: any},
+		/** Aborted when the debugger is closed: a `request` can stop its download with it. */
+		options?: {signal?: AbortSignal},
+	) => Promise<unknown>;
+	/** The chain the transaction is on. A node of another one is refused, and said so. */
+	chainId?: number;
+	/** What the app calls its contracts, by address: for those that have no source. */
+	names?: Record<string, string> | ((address: Hex) => string | undefined);
 	/** An object, or a function that is asked once it is known which codes ran. */
 	sources?: FindSources;
 	/** Where it goes. Without it, a dialog over the page. */
@@ -53,27 +61,50 @@ export interface Debugger {
 	close(): void;
 }
 
-function recordingOf(options: DebuggerOptions): Promise<Recorded> {
-	if ('recorded' in options) return Promise.resolve(options.recorded);
-	const {request} = options;
+async function recordingOf(
+	options: DebuggerOptions,
+	signal: AbortSignal,
+): Promise<Recorded> {
+	if ('recorded' in options) return options.recorded;
+	const {request, chainId} = options;
 	if (!request)
 		throw new TypeError('openDebugger needs `request`, to ask for the trace');
 	return 'transaction' in options
-		? fromNode(request, options.transaction)
-		: fromCall(request, options.call, options.block);
+		? fromNode(request, options.transaction, {signal, chainId})
+		: fromCall(request, options.call, options.block, {signal, chainId});
 }
 
 /** By debugger, what had the focus when it was opened. */
 const focusBefore = new WeakMap<Element, Element | null>();
 
+function nameOf(names: DebuggerOptions['names']) {
+	if (typeof names === 'function') return names;
+	const known = new Map(
+		Object.entries(names ?? {}).map(([address, name]) => [
+			address.toLowerCase(),
+			name,
+		]),
+	);
+	return (address: Hex) => known.get(address.toLowerCase());
+}
+
 /** What to do about it, where there is something to do. */
 const ADVICE: Partial<Record<TraceError['problem'], string>> = {
 	'no-traces':
-		'webevm needs its debugTrace option, and a live network a node that serves debug_traceTransaction.',
+		'It takes a node that serves debug_traceTransaction. For webevm that is its debugTrace option. On a live network it is a node that offers it, and not the wallet.',
+	'no-steps': 'Then send the transaction again.',
+	'too-large':
+		'A tab cannot hold it in the format of this node. webevm in the page records it in a smaller one.',
+	'not-found':
+		'If it was just sent, wait until it is mined. If it is older, the node may have started again since, or be of another chain.',
+	'other-chain': 'Point the debugger at a node of the chain it was sent on.',
+	failed:
+		'The node may have dropped the state of that block. One that is older than its history cannot be traced.',
 };
 
 export function openDebugger(options: DebuggerOptions): Debugger {
-	const {element, sources, wasm = wasmUrl, onClose} = options;
+	const {element, sources, wasm = wasmUrl, names, onClose} = options;
+	const stopping = new AbortController();
 	const root = element ? el('section', {tabindex: '-1'}) : el('dialog');
 	root.className = 'webevm-debugger';
 	root.setAttribute('aria-label', 'Transaction debugger');
@@ -86,6 +117,7 @@ export function openDebugger(options: DebuggerOptions): Debugger {
 	const close = () => {
 		if (isClosed) return;
 		isClosed = true;
+		stopping.abort();
 		session?.close();
 		if (root instanceof HTMLDialogElement && root.open) root.close();
 		root.remove();
@@ -103,7 +135,7 @@ export function openDebugger(options: DebuggerOptions): Debugger {
 	const waiting = el(
 		'p',
 		{class: 'wd-waiting', role: 'status'},
-		'Reading the transaction…',
+		'Reading the transaction… A long one can take several seconds.',
 	);
 	const header = el('header', {}, el('h2', {}, 'Debugger'), button);
 	root.append(header, waiting);
@@ -118,12 +150,16 @@ export function openDebugger(options: DebuggerOptions): Debugger {
 
 	const ready = (async () => {
 		try {
-			const recorded = await recordingOf(options);
+			const recorded = await recordingOf(options, stopping.signal);
 			if (isClosed) return;
-			const opened = await openSession(recorded, {wasm, sources});
+			const opened = await openSession(recorded, {
+				wasm,
+				sources,
+				signal: stopping.signal,
+			});
 			if (isClosed) return opened.close();
 			session = opened;
-			const panel = new Panel(opened, close);
+			const panel = new Panel(opened, close, nameOf(names));
 			root.addEventListener('keydown', (event) => {
 				panel.onKey(event);
 				// it is for this debugger alone, not for the app behind it

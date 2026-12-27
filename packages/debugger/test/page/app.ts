@@ -76,11 +76,14 @@ export async function start(
 		send(places[contract], dataOf(contract, functionName, args));
 	let open: Debugger | undefined;
 	let closed = 0;
+	let stopped = 0;
 	return {
 		asked,
 		request,
 		transact,
 		closed: () => closed,
+		stopped: () => stopped,
+		places,
 		close: () => open?.close(),
 		async show(
 			subject: {transaction: Hex} | {call: any},
@@ -92,19 +95,46 @@ export async function start(
 				change?: [string, string];
 				/** What the provider throws. */
 				throws?: unknown;
+				chainId?: number;
+				names?: Record<string, string>;
+				/** A method that is never answered. */
+				hangs?: string;
+				/** The contracts whose source is not given. */
+				without?: string[];
 			} = {},
 		) {
 			asked.length = 0;
 			open = openDebugger({
 				...subject,
-				request: more.throws ? () => Promise.reject(more.throws) : request,
+				chainId: more.chainId,
+				names: more.names,
+				request: more.throws
+					? () => Promise.reject(more.throws)
+					: (args, options) => {
+							if (args.method !== more.hangs) return request(args);
+							asked.push(args.method);
+							options?.signal?.addEventListener('abort', () => stopped++);
+							return new Promise(() => {});
+						},
 				wasm: more.wasm ?? wasm,
 				...(more.isInline && {element: document.querySelector('main')!}),
 				sources:
 					more.hasSources === false
 						? undefined
 						: async () => {
-								const {change} = more;
+								const {change, without} = more;
+								if (without)
+									return {
+										...build.sources,
+										compilations: build.sources.compilations.map(
+											(one: any) => ({
+												...one,
+												contracts: one.contracts.filter(
+													({name}: any) => !without.includes(name),
+												),
+											}),
+										),
+									};
 								if (!change) return build.sources;
 								const [from, to] = change;
 								const texts = build.sources.texts.map((text: string) =>

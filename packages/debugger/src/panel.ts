@@ -1,5 +1,12 @@
 /** One session on the screen: where it is, how to move, and what there is to see. */
-import type {Running, Session, Variable, View, Way} from 'solidity-debug-wasm';
+import type {
+	Hex,
+	Running,
+	Session,
+	Variable,
+	View,
+	Way,
+} from 'solidity-debug-wasm';
 import {Code} from './code.js';
 import {el, messageOf, plain} from './dom.js';
 
@@ -13,6 +20,7 @@ const LONG = 160;
 
 export class Panel {
 	readonly #session: Session;
+	readonly #nameOf: (address: Hex) => string | undefined;
 	readonly #code = new Code();
 	readonly #heading: HTMLElement;
 	readonly #file = el('p', {class: 'wd-file'});
@@ -31,8 +39,13 @@ export class Panel {
 	#isClosed = false;
 	#turn = 0;
 
-	constructor(session: Session, close: () => void) {
+	constructor(
+		session: Session,
+		close: () => void,
+		nameOf: (address: Hex) => string | undefined,
+	) {
 		this.#session = session;
+		this.#nameOf = nameOf;
 		const {failure} = session;
 		const why = failure?.error ?? failure?.reason;
 		this.#heading = el(
@@ -200,7 +213,10 @@ export class Panel {
 		const names = {failed: 'Failed at', here: 'At', called: 'Called at'};
 		if (!place) {
 			const of = view.path[0]?.address;
-			this.#file.textContent = of ? `Contract ${of}` : '';
+			const name = of && this.#nameOf(of);
+			this.#file.textContent = of
+				? `${name ? `${plain(name)}, ` : 'Contract '}${of}`
+				: '';
 			this.#code.say(
 				el('strong', {}, 'This code has no source here.'),
 				el(
@@ -208,6 +224,15 @@ export class Panel {
 					{},
 					`Reason: ${plain(view.noSource ?? 'the compiler added it')}.`,
 				),
+				...(view.noSource
+					? [
+							el(
+								'span',
+								{},
+								'For a contract of your own, compile it and write the sources again, with solidity-debug-sources.',
+							),
+						]
+					: []),
 			);
 			this.#say(`${names[kind]} code without source.`);
 			return;
@@ -224,6 +249,10 @@ export class Panel {
 		);
 	}
 
+	#called(address: Hex | null): string {
+		return (address && this.#nameOf(address)) || shortAddress(address);
+	}
+
 	#showCalls(path: Running[], shown: number, step: number) {
 		const buttons = [...this.#lists.calls.querySelectorAll('button')];
 		const focused = buttons.indexOf(
@@ -231,7 +260,7 @@ export class Panel {
 		);
 		this.#lists.calls.replaceChildren(
 			...path.map((one, index) => {
-				const name = `${one.contract ?? shortAddress(one.address)}${one.function ? `.${one.function}` : ''}`;
+				const name = `${one.contract ?? this.#called(one.address)}${one.function ? `.${one.function}` : ''}`;
 				const button = el(
 					'button',
 					{type: 'button', 'aria-current': one.step === shown && 'true'},
