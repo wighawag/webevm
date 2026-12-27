@@ -289,7 +289,7 @@ const shortAddress = (address: string | null) =>
 
 function fill(
 	list: HTMLElement,
-	variables: (Variable & {contract?: string})[] | undefined,
+	variables: Variable[] | undefined,
 	why: string | undefined,
 	none: string,
 ) {
@@ -300,35 +300,14 @@ function fill(
 		list.replaceChildren(el('p', {class: 'wd-why'}, text));
 		return;
 	}
-	const names = variables.map(({name}) => name);
-	const isShared = (name: string) =>
-		names.indexOf(name) !== names.lastIndexOf(name);
-	list.replaceChildren(
-		el(
-			'dl',
-			{},
-			...variables.map((one) =>
-				shownVariable(one, isShared(one.name) ? one.contract : undefined),
-			),
-		),
-	);
+	list.replaceChildren(el('dl', {}, ...variables.map(shownVariable)));
 }
 
-/** `contract` tells apart two private variables of one name. */
-function shownVariable(variable: Variable, contract?: string) {
+function shownVariable(variable: Variable) {
 	return el(
 		'div',
 		{},
-		el(
-			'dt',
-			{},
-			plain(variable.name),
-			el(
-				'small',
-				{},
-				plain(contract ? `${variable.type}, of ${contract}` : variable.type),
-			),
-		),
+		el('dt', {}, plain(variable.name), el('small', {}, plain(variable.type))),
 		el('dd', {}, valueOf(variable)),
 	);
 }
