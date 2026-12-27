@@ -229,7 +229,7 @@ export class Panel {
 							el(
 								'span',
 								{},
-								'For a contract of your own, compile it and write the sources again, with solidity-debug-sources.',
+								'If it is a contract of yours, the one deployed and the sources are not of one build: deploy it again, or write the sources again.',
 							),
 						]
 					: []),

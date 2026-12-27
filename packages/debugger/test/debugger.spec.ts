@@ -575,6 +575,57 @@ test('says what is wrong, and what to do about it', async ({app}) => {
 	);
 });
 
+test('fits where the page keeps room for its scrollbar', async ({app}) => {
+	await app.setViewportSize({width: 390, height: 700});
+	await app.evaluate(() => {
+		const sheet = new CSSStyleSheet();
+		sheet.replaceSync(
+			'html{overflow-y:scroll;scrollbar-gutter:stable both-edges}',
+		);
+		document.adoptedStyleSheets = [sheet];
+	});
+	await open(app, 'Store', 'run', RUN);
+	const {left, right, room} = await app.locator('dialog').evaluate((one) => {
+		const {left, right} = one.getBoundingClientRect();
+		return {left, right, room: document.documentElement.clientWidth};
+	});
+	expect(right - left).toBeLessThanOrEqual(room);
+	expect(left).toBeGreaterThanOrEqual(0);
+});
+
+test('works over a modal of the app, which turned the page off', async ({
+	app,
+}) => {
+	await app.evaluate(() => {
+		const sheet = new CSSStyleSheet();
+		sheet.replaceSync('body{pointer-events:none;user-select:none}');
+		document.adoptedStyleSheets = [sheet];
+		// and keeps the focus in itself, as such libraries do
+		const modal = document.createElement('div');
+		modal.id = 'modal';
+		modal.tabIndex = -1;
+		document.body.append(modal);
+		modal.focus();
+		document.addEventListener('focusin', (event) => {
+			if (!modal.contains(event.target as Node)) modal.focus();
+		});
+	});
+	await app.evaluate(() => {
+		const seen: string[] = ((globalThis as any).seen = []);
+		for (const type of ['pointerdown', 'mousedown', 'click'])
+			document.addEventListener(type, () => seen.push(type));
+	});
+	await open(app, 'Store', 'run', RUN);
+	const failed = await lineNumber(app);
+	await app.getByRole('button', {name: 'Back', exact: true}).click();
+	await expect.poll(() => lineNumber(app)).toBe(failed - 1);
+	await app.keyboard.press('b');
+	await expect.poll(() => lineNumber(app)).toBe(failed - 2);
+	expect(await app.evaluate(() => (globalThis as any).seen)).toEqual([]);
+	await app.keyboard.press('Escape');
+	await expect(app.locator('dialog')).toHaveCount(0);
+});
+
 test('has one column in a narrow place, and scrolls as one on a low screen', async ({
 	app,
 }) => {

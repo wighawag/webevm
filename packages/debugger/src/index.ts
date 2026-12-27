@@ -139,6 +139,16 @@ export function openDebugger(options: DebuggerOptions): Debugger {
 	);
 	const header = el('header', {}, el('h2', {}, 'Debugger'), button);
 	root.append(header, waiting);
+	// What is done in it is no business of the app behind: a modal there would take a click
+	// or a focus here for one outside itself, and close.
+	for (const type of [
+		'pointerdown',
+		'mousedown',
+		'touchstart',
+		'click',
+		'focusin',
+	])
+		root.addEventListener(type, (event) => event.stopPropagation());
 	(element ?? document.body).append(root);
 	if (root instanceof HTMLDialogElement) root.showModal();
 	focusBefore.set(root, focusBefore.get(root) ?? before);
