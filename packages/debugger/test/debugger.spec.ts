@@ -359,6 +359,7 @@ test('leaves the app the release of a key it was holding', async ({app}) => {
 	});
 	await app.keyboard.down('w');
 	await open(app, 'Store', 'run', RUN);
+	await app.keyboard.down('w'); // it repeats
 	await app.keyboard.up('w');
 	expect(await app.evaluate(() => (globalThis as any).released)).toEqual(['w']);
 });

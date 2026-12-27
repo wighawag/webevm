@@ -142,7 +142,8 @@ export function openDebugger(options: DebuggerOptions): Debugger {
 	let onKey: ((event: KeyboardEvent) => void) | undefined;
 	const pressed = new Set<string>();
 	root.addEventListener('keydown', (event) => {
-		pressed.add(event.code);
+		// one that repeats was pressed before this opened, or is in it
+		if (!event.repeat) pressed.add(event.code);
 		onKey?.(event);
 		// it is for this debugger alone, from the start: Escape while it loads is not for a
 		// modal of the app behind
