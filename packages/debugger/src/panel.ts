@@ -43,6 +43,8 @@ export class Panel {
 		session: Session,
 		close: () => void,
 		nameOf: (address: Hex) => string | undefined,
+		/** A call that was run again, and never sent. */
+		isCall: boolean,
 	) {
 		this.#session = session;
 		this.#nameOf = nameOf;
@@ -51,7 +53,11 @@ export class Panel {
 		this.#heading = el(
 			'h2',
 			{tabindex: '-1', 'data-failed': !!failure},
-			failure ? 'Failed: ' : 'Succeeded',
+			failure
+				? 'Failed: '
+				: isCall
+					? 'It did not fail when it was run again'
+					: 'Succeeded',
 			failure && plain(shorten(why ?? 'it did not say why')),
 		);
 		const closing = el('button', {type: 'button', class: 'wd-close'}, 'Close');
@@ -194,6 +200,7 @@ export class Panel {
 		);
 		this.#showCalls(here.path, calledFrom?.step ?? step, step);
 		const list = this.#lists;
+		const focused = document.activeElement;
 		fill(
 			list.variables,
 			view.variables,
@@ -201,6 +208,8 @@ export class Panel {
 			'None here.',
 		);
 		fill(list.state, view.state, view.noSource ?? view.noState, 'It has none.');
+		// a long value that was opened is gone: on the page, the focus would be the app's
+		if (focused && !focused.isConnected) this.focus();
 	}
 
 	#showPlace(view: View, kind: 'failed' | 'here' | 'called') {
@@ -224,7 +233,7 @@ export class Panel {
 					{},
 					`Reason: ${plain(view.noSource ?? 'the compiler added it')}.`,
 				),
-				...(view.noSource
+				...(view.noSource && /is not among/.test(view.noSource)
 					? [
 							el(
 								'span',

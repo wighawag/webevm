@@ -58,7 +58,7 @@ Import `@webevm/debugger` only when a person asks for it: with its WebAssembly i
 
 ## What it shows
 
-A value it is not sure of is not shown, and it says why. The variables of an optimized build are such values, and so are those of a contract without sources. Which builds show what is in the README of `solidity-debug-wasm`.
+A variable whose place on the stack the recording does not confirm is not shown, and it says why. So an optimized build shows no local variables or parameters, only lines, calls, errors and state, and a contract without sources shows only its calls and the reason. What is confirmed, what is only tested, and which builds show what, is in the [README of `solidity-debug-wasm`](https://github.com/wighawag/evm-wasm/tree/main/packages/solidity-debug-wasm#what-it-shows-and-what-it-does-not).
 
 Keys: `b` back, `n` next line, `i` into a call, `o` out of this function, `f` the failure. Escape closes the dialog. They work while the focus is in the debugger, and do not reach the app from there.
 

@@ -184,6 +184,18 @@ test('shows a transaction that did not fail', async ({app}) => {
 	expect(await lineNumber(app)).toBeGreaterThan(0);
 });
 
+test('does not say of a call that it succeeded, since it was never sent', async ({
+	app,
+}) => {
+	await app.evaluate(async () => {
+		const node = await (globalThis as any).start();
+		await node.show({call: node.callOf('Game', 'fine')});
+	});
+	await expect(app.getByRole('heading')).toHaveText(
+		'It did not fail when it was run again',
+	);
+});
+
 test('changes nothing on the chain, and asks for nothing that could', async ({
 	app,
 }) => {
@@ -248,6 +260,7 @@ test('says plainly what it cannot show, and why', async ({app}) => {
 	await expect(list(app, 'Variables')).toContainText(
 		'Not shown: no sources were given.',
 	);
+	await expect(app.locator('.wd-code')).not.toContainText('deploy it again');
 	await app.evaluate(() => (globalThis as any).app.close());
 
 	await open(app, 'Store', 'run', RUN, {hasTracer: false});
@@ -318,6 +331,36 @@ test('keeps the focus where a person is, and its keys to itself', async ({
 	await app.keyboard.press('b');
 	await expect(marked(app)).toHaveAttribute('data-kind', 'here');
 	expect(await app.evaluate(() => (globalThis as any).heard)).toEqual([]);
+});
+
+test('keeps the focus when a long value it was on goes', async ({app}) => {
+	await app.evaluate(() => {
+		const heard: string[] = ((globalThis as any).heard = []);
+		for (const type of ['keydown', 'keyup'])
+			addEventListener(type, (event) => heard.push((event as any).key));
+	});
+	await open(app, 'Store', 'run', [42, -6, PLAYER, [], 'long '.repeat(60)]);
+	const failed = await lineNumber(app);
+	await valueOf(app, 'Variables', 'note').locator('summary').click();
+	await app.keyboard.press('b');
+	await expect.poll(() => lineNumber(app)).toBe(failed - 1);
+	await expect(app.getByRole('heading')).toBeFocused();
+	await app.keyboard.press('b');
+	await expect.poll(() => lineNumber(app)).toBe(failed - 2);
+	expect(await app.evaluate(() => (globalThis as any).heard)).toEqual([]);
+});
+
+test('leaves the app the release of a key it was holding', async ({app}) => {
+	await app.evaluate(() => {
+		(globalThis as any).released = [];
+		addEventListener('keyup', (event) =>
+			(globalThis as any).released.push(event.key),
+		);
+	});
+	await app.keyboard.down('w');
+	await open(app, 'Store', 'run', RUN);
+	await app.keyboard.up('w');
+	expect(await app.evaluate(() => (globalThis as any).released)).toEqual(['w']);
 });
 
 test('counts each of several quick presses', async ({app}) => {

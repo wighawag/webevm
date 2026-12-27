@@ -140,11 +140,18 @@ export function openDebugger(options: DebuggerOptions): Debugger {
 	const header = el('header', {}, el('h2', {}, 'Debugger'), button);
 	root.append(header, waiting);
 	let onKey: ((event: KeyboardEvent) => void) | undefined;
+	const pressed = new Set<string>();
 	root.addEventListener('keydown', (event) => {
+		pressed.add(event.code);
 		onKey?.(event);
 		// it is for this debugger alone, from the start: Escape while it loads is not for a
 		// modal of the app behind
 		event.stopPropagation();
+	});
+	// The release of a key pressed here is not for the app either. That of one it was
+	// holding when this opened is, or it would think it still held.
+	root.addEventListener('keyup', (event) => {
+		if (pressed.delete(event.code)) event.stopPropagation();
 	});
 	// What is done in it is no business of the app behind: a modal there would take a click
 	// or a focus here for one outside itself, and close.
@@ -176,7 +183,7 @@ export function openDebugger(options: DebuggerOptions): Debugger {
 			});
 			if (isClosed) return opened.close();
 			session = opened;
-			const panel = new Panel(opened, close, nameOf(names));
+			const panel = new Panel(opened, close, nameOf(names), 'call' in options);
 			onKey = (event) => panel.onKey(event);
 			const isFocused = mayFocus();
 			// in the page first: a line can only be scrolled to where it is laid out
