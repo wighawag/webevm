@@ -68,13 +68,13 @@ for (const engine of ['default', 'revm', 'evm2'])
 			broke(name, `transaction ${which}`, 'no memory left');
 		const {queues} = t;
 		expect(queues.manual).toEqual({
-			first: `${failed('THE SECOND')} The transaction is dropped, with the 1 that its sender sent after it, and its nonce can be used again. The others wait for the next block.`,
+			first: `${failed('THE SECOND')} The transaction is dropped, and its nonce can be used again. The others wait for the next block.`,
 			after: {
 				block: 0,
 				got: 0,
 				nonces: [0, 0, 0],
 				slot: 0,
-				status: 'waits,gone,gone,waits',
+				status: 'waits,gone,waits,waits',
 			},
 			second: 'no error',
 			then: {
@@ -82,7 +82,7 @@ for (const engine of ['default', 'revm', 'evm2'])
 				got: 2,
 				nonces: [1, 0, 1],
 				slot: 0,
-				status: 'mined,gone,gone,mined',
+				status: 'mined,gone,waits,mined',
 			},
 		});
 		// on a timer nobody hears it, and the block is mined without it
@@ -99,19 +99,29 @@ for (const engine of ['default', 'revm', 'evm2'])
 			then: {block: 2, ...mined},
 		});
 		expect(queues.sync).toEqual({
-			first: `${failed('THE OTHER')} The transaction is dropped, and its nonce can be used again. The others wait for the next block.`,
+			first: `${failed('THE OTHER')} The transaction is dropped, and its nonce can be used again. The others wait for the next block. The one this call sent does not wait: send it again.`,
 			again: 'no error',
 			block: 1,
 			got: 1,
 			nonces: [1, 0, 0],
 			slot: 0,
 		});
+		expect(queues.stale).toEqual([
+			'mined,gone',
+			`${failed('THE THIRD')} The transaction is dropped, and its nonce can be used again. The others wait for the next block.`,
+			'waits,waits',
+			'mined,mined',
+		]);
 		expect(queues.itself).toBe(
 			`${failed('ITSELF')} The transaction is dropped, and its nonce can be used again.`,
 		);
 
+		expect(queues.both).toEqual([
+			`${failed('THE OTHER')} The transaction is dropped, and its nonce can be used again. The others wait for the next block. The one this call sent was refused: insufficient funds`,
+			'waits,waits',
+		]);
 		expect(queues.replaced).toEqual([
-			`${failed('THE NEW ONE')} The transaction is dropped, and the one it replaced waits again. The others wait for the next block.`,
+			`${failed('THE NEW ONE')} The transaction is dropped, and the one it was to replace waits again. The others wait for the next block.`,
 			'waits,waits',
 			'no error',
 			'mined,mined',
@@ -123,6 +133,15 @@ for (const engine of ['default', 'revm', 'evm2'])
 			const onTimer = ['mined,waits', 'no error', 'mined,mined'];
 			const unusable = expect.stringMatching(/carries no `recordedCalls`/);
 			expect(t.own).toEqual({
+				underAutomine: {
+					next: [1, '-32000 nonce too high:', 0],
+					again: ['no error', 0],
+					unusable: expect.stringMatching(
+						/^-32000 the engine .* failed on transaction THE FIRST: .*`recordedCalls`.* The one this call sent does not wait: send it again\.$/,
+					),
+					sentAgain: 'no error',
+					turnedOn: [true, false, 'no error', true],
+				},
 				// a refusal keeps its own words
 				refuses: ['undefined not this one', ...onTimer],
 				silent: [unusable, ...back],

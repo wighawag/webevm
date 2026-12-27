@@ -18,7 +18,8 @@
  *   - `contract`: an impersonated contract sends. The state it leaves is pinned, so it is
  *     the same on every engine.
  *   - `sync`: a caller that waits for its transaction hears why it cannot run.
- *   - `manual`: `mine()` still fails, for the caller who queued it.
+ *   - `manual`: `mine()` mines what can run too, and what cannot is refused when it is
+ *     sent, or waits, or is dropped.
  *   - `reload`: the persistence log holds what was mined, and replays to the same head.
  *
  * ENGINE-PARAMETERISED: test/queued-transactions.spec.ts runs it on the default engine,
@@ -452,7 +453,7 @@ async function refusedChecks(makeEngine: EngineFactory | undefined) {
 			await send(node, A, 0);
 			if (type !== 'auto') await mine();
 			// Something waits, so a sender that cannot pay is looked for in the queue too.
-			if (type === 'interval') await send(node, C, 0);
+			if (type !== 'auto') await send(node, C, 0);
 			const root = await node.getStateRoot();
 			const head = await rq(node, 'eth_blockNumber');
 
@@ -489,8 +490,6 @@ async function refusedChecks(makeEngine: EngineFactory | undefined) {
 			};
 			const refused: Record<string, unknown> = {};
 			for (const name of Object.keys(sends) as (keyof typeof sends)[]) {
-				// `manual` keeps what it accepts, and `mine()` is then lost for the others.
-				if (type === 'manual' && !name.endsWith('BaseFee')) continue;
 				const raw = sends[name];
 				const from = senders[name].address;
 				refused[name] = [
@@ -673,10 +672,7 @@ async function waitingChecks(makeEngine: EngineFactory | undefined) {
 				legacyShort: await failure(legacy(B, 0, raised - 1n)),
 				// A price is a tip too.
 				legacyTip: await failure(priced(B, 0, raised, raised - 1n)),
-				// `manual` mining says it at `mine()`.
-				...(type === 'interval' && {
-					unaffordable: await failure(priced(A, 1, raised, 17n, 1000n * ETHER)),
-				}),
+				unaffordable: await failure(priced(A, 1, raised, 17n, 1000n * ETHER)),
 			};
 			const kept = (await at(three[1]))?.hash === three[1];
 			const id = await rq(node, 'evm_snapshot');
@@ -702,7 +698,6 @@ async function waitingChecks(makeEngine: EngineFactory | undefined) {
 			const final = await priced(A, 1, raised, 17n, 5n);
 			// Sent again, it is the one that waits, once.
 			const twice = (await priced(A, 1, raised, 17n, 5n)) === final;
-			if (type === 'manual') await rq(node, 'evm_setNonce', C.address, '0x4');
 			await mine();
 			const mined = {
 				three: [
@@ -1039,21 +1034,37 @@ async function snapshotChecks(makeEngine: EngineFactory | undefined) {
 
 async function manualChecks(makeEngine: EngineFactory | undefined) {
 	const node = await nodeWith(makeEngine, 'manual');
+	const {warn} = console;
+	const warned: string[] = [];
+	console.warn = (text: string) => warned.push(text);
 	try {
-		await send(node, A, 4);
-		const mine = await outcome(node.mine());
-		// Funded between the two, as a test may do.
-		const unfunded = await send(node, POOR, 0);
-		await rq(node, 'evm_setBalance', POOR.address, '0x' + ETHER.toString(16));
+		// One waits for a nonce, one is of a sender who spends the money twice.
+		const gap = await send(node, A, 1);
+		const twice = [
+			await send(node, C, 0, SINK, 21_000n, 60n * ETHER),
+			await send(node, C, 1, SINK, 21_000n, 60n * ETHER),
+		];
+		const good = await send(node, B, 0);
+		const poor = await outcome(send(node, POOR, 0));
 		await node.mine();
-		// Never funded: `mine()` says it.
-		await send(node, C, 0, SINK, 21_000n, 100n * ETHER);
+		const first = [];
+		for (const hash of [gap, ...twice, good])
+			first.push(await minedIn(node, hash));
+		const known = [];
+		for (const hash of [gap, twice[1]])
+			known.push((await rq(node, 'eth_getTransactionByHash', hash)) !== null);
+		await send(node, A, 0);
+		await node.mine();
 		return {
-			mine,
-			funded: await minedIn(node, unfunded),
-			poor: await outcome(node.mine()),
+			first,
+			known,
+			filled: await minedIn(node, gap),
+			poor,
+			warned: warned.length,
+			warning: warned[0],
 		};
 	} finally {
+		console.warn = warn;
 		await node.dispose();
 	}
 }

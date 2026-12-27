@@ -8,6 +8,7 @@ import {privateKeyToAccount} from 'viem/accounts';
 import {consoleLog} from '../../src/console-log.js';
 import {createNode} from '../../src/node.js';
 import {debugTracer} from '../../src/debug-trace.js';
+import {EngineFailure} from '../../src/engine-failure.js';
 import {OverlayStorageStateManager} from '../../src/state-manager.js';
 import type {Engine, NodeOptions, SlimNode} from '../../src/types.js';
 import {random, randomProgram} from './random-programs.js';
@@ -342,15 +343,17 @@ async function twins({makeEngine, evm2}: EngineThrowsWorld, seeds: number) {
 					if (error) {
 						count.batches++;
 						await same('a failed block');
-						// the one it names is dropped, and the others wait
+						// the one it names is dropped, and the others wait. It names none when the node
+						// could not read the state, and all of them wait.
 						const failed = sent.findIndex(({hash}) =>
 							error.message.includes(hash),
 						);
-						// and so are those of its sender after it
-						kept = sent.filter(
-							({by}, i) => i < failed || by !== sent[failed]?.by,
-						);
-						if (failed === -1) wrong.push(`seed ${seed}, ${error.message}`);
+						if (failed !== -1) {
+							// sent again, it goes after them, and those of its sender run once it has
+							kept = [...sent.filter((_, i) => i !== failed), sent[failed]];
+							await ask(hurt, 'eth_sendRawTransaction', sent[failed].raw);
+						} else if (!error.message.includes('failed on this block'))
+							wrong.push(`seed ${seed}, ${error.message}`);
 						const left = await said(hurt.node.mine());
 						for (const {raw} of kept)
 							await ask(plain, 'eth_sendRawTransaction', raw);
@@ -471,6 +474,24 @@ async function queues({makeEngine}: EngineThrowsWorld) {
 			};
 			await t.end();
 		}
+		// one that was dropped, and came back with a revert, is not dropped for it again
+		{
+			const t = await setUp({type: 'manual'});
+			const rich = await t.send(0, 0, PLAIN);
+			const poor = await t.send(1, 0, PLAIN);
+			await t.ask('evm_setBalance', accounts[1].address, '0x0');
+			const id = await t.ask('evm_snapshot');
+			await t.node.mine();
+			const dropped = await t.status([rich, poor]);
+			await t.ask('evm_revert', id);
+			await t.ask('evm_setBalance', accounts[1].address, '0xde0b6b3a7640000');
+			const broken = await t.send(2, 0, breaks);
+			const error = (await said(t.node.mine())).replace(broken, 'THE THIRD');
+			const after = await t.status([rich, poor]);
+			await t.node.mine();
+			out.stale = [dropped, error, after, await t.status([rich, poor])];
+			await t.end();
+		}
 		// a call that waits for its receipt, while another in the queue breaks the engine
 		const t = await setUp({type: 'manual'});
 		const broken = await t.send(1, 0, breaks);
@@ -486,6 +507,38 @@ async function queues({makeEngine}: EngineThrowsWorld) {
 			broken,
 			'ITSELF',
 		);
+		// this call's own replaces one and cannot pay at its turn, and another breaks the
+		// block: the caller hears of both, and the one it replaced waits again
+		{
+			const t = await setUp({type: 'manual'});
+			const pays = (nonce: number, gwei: bigint) =>
+				accounts[0].signTransaction({
+					chainId: 31337,
+					type: 'eip1559',
+					nonce,
+					to: PLAIN,
+					value: 6n * 10n ** 17n,
+					gas: 100_000n,
+					maxFeePerGas: gwei * 10n ** 9n,
+					maxPriorityFeePerGas: gwei,
+				});
+			await t.ask('evm_setBalance', accounts[0].address, '0xde0b6b3a7640000');
+			const waiting = [
+				await t.ask('eth_sendRawTransaction', await pays(0, 3n)),
+				await t.send(0, 1, PLAIN),
+			];
+			const other = await t.send(1, 0, breaks);
+			const error = await said(
+				t.ask('eth_sendRawTransactionSync', await pays(1, 30n)),
+			);
+			out.both = [
+				error
+					.replace(other, 'THE OTHER')
+					.replace(/(insufficient funds).*/s, '$1'),
+				await t.status(waiting),
+			];
+			await t.end();
+		}
 		// one that takes the place of a waiting one, and breaks the engine
 		const waiting = [await t.send(2, 0, PLAIN), await t.send(2, 1, PLAIN)];
 		const instead = await accounts[2].signTransaction({
@@ -593,7 +646,111 @@ async function ownEngines({makeEngine}: EngineThrowsWorld) {
 			return toBad(request) ? result : {...result, recordedCalls};
 		},
 	});
+	/**
+	 * Automine on, and transactions that wait and can run, as after an `evm_revert`: the
+	 * first of account 0, to `bad`, and one of account 2 that skips nonces.
+	 */
+	const automine = async (change: (inner: Engine) => Partial<Engine>) => {
+		const inner = (await makeEngine())!;
+		let on = false;
+		const engine = new Proxy(inner, {
+			get(target, key, receiver) {
+				const changed = on ? (change(inner) as any) : {};
+				const value =
+					key in changed ? changed[key] : Reflect.get(target, key, receiver);
+				return typeof value === 'function' ? value.bind(target) : value;
+			},
+		});
+		const node = await createNode({
+			chainId: 31337,
+			engine,
+			consoleLog: consoleLog({onLog: () => {}}),
+			initialBalances: Object.fromEntries(
+				accounts.map((a) => [a.address, 10n ** 21n]),
+			),
+		});
+		const ask = (method: string, ...params: unknown[]) =>
+			node.request({method, params}) as Promise<any>;
+		const sign = (i: number, nonce: number, to: Hex) =>
+			accounts[i].signTransaction({
+				chainId: 31337,
+				type: 'eip1559',
+				nonce,
+				to,
+				gas: 100_000n,
+				maxFeePerGas: 3n * 10n ** 9n,
+				maxPriorityFeePerGas: 1n,
+			});
+		const gap = await sign(2, 5, PLAIN);
+		await ask('evm_setAutomine', false);
+		const breaking = await ask('eth_sendRawTransaction', await sign(0, 0, bad));
+		await ask('eth_sendRawTransaction', gap);
+		const id = await ask('evm_snapshot');
+		await ask('evm_setAutomine', true);
+		await ask('evm_revert', id);
+		on = true;
+		const short = async (sent: Promise<unknown>) =>
+			(await said(sent)).replace(breaking, 'THE FIRST');
+		const nonce = async () =>
+			Number(
+				await ask('eth_getTransactionCount', accounts[0].address, 'pending'),
+			);
+		return {ask, sign, gap, short, nonce, dispose: () => node.dispose()};
+	};
+	const breaksOn = (inner: Engine): Partial<Engine> => ({
+		transact(request) {
+			if (toBad(request)) throw new EngineFailure(new Error('boom'));
+			return inner.transact(request);
+		},
+	});
+	const underAutomine: Record<string, unknown> = {};
+	{
+		// the next nonce, after one that breaks the engine: that one is dropped, not counted for ever
+		const t = await automine(breaksOn);
+		const next = await t.sign(0, 1, PLAIN);
+		underAutomine.next = [
+			await t.nonce(),
+			(await t.short(t.ask('eth_sendRawTransaction', next))).slice(0, 22),
+			await t.nonce(),
+		];
+		await t.dispose();
+	}
+	{
+		// one that waits, sent again meanwhile, still waits
+		const t = await automine(breaksOn);
+		underAutomine.again = [
+			await t.short(t.ask('eth_sendRawTransaction', t.gap)),
+			await t.nonce(),
+		];
+		await t.dispose();
+	}
+	{
+		// an answer that is not usable: no block, and the one just sent does not wait
+		const t = await automine(silent);
+		const other = await t.sign(1, 0, PLAIN);
+		underAutomine.unusable = await t.short(
+			t.ask('eth_sendRawTransaction', other),
+		);
+		underAutomine.sentAgain = await t.short(
+			t.ask('eth_sendRawTransaction', other),
+		);
+		await t.dispose();
+	}
+	{
+		// automine is not turned on by a request that fails
+		const t = await automine(silent);
+		await t.ask('evm_setAutomine', false);
+		const failed = await t.short(t.ask('evm_setAutomine', true));
+		underAutomine.turnedOn = [
+			failed.includes('THE FIRST'),
+			await t.ask('hardhat_getAutomine'),
+			await t.short(t.ask('evm_setAutomine', true)),
+			await t.ask('hardhat_getAutomine'),
+		];
+		await t.dispose();
+	}
 	return {
+		underAutomine,
 		refuses: await run('interval', refuses),
 		silent: await run('manual', silent),
 		silentOnTimer: await run('interval', silent),

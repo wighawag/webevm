@@ -102,10 +102,7 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 	}
 	// Whatever the mining, the same words.
 	expect(timer.refused).toEqual(auto.refused);
-	expect(onDemand.refused).toEqual({
-		legacyBelowBaseFee: auto.refused.legacyBelowBaseFee,
-		belowBaseFee: auto.refused.belowBaseFee,
-	});
+	expect(onDemand.refused).toEqual(auto.refused);
 	for (const n of [auto, timer, onDemand]) expect(n.untouched).toBe(true);
 	expect(c.refused.ahead.message).toContain('insufficient funds');
 	expect(c.refused.kept).toBe(null);
@@ -159,8 +156,7 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 				'replacement transaction underpriced',
 			);
 		}
-		if (type === 'interval')
-			expect(unaffordable.message).toContain('insufficient funds');
+		expect(unaffordable.message).toContain('insufficient funds');
 		expect(w.again.message).toContain('replacement transaction underpriced');
 		expect(w.replaced.first).toEqual([null, null, null]);
 		expect(w.replaced.by).toEqual(['0x5', '0x2', '0x4']);
@@ -171,8 +167,10 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 		// It took the place of the one it replaced.
 		expect(w.mined.order).toBe(final);
 	}
-	expect(c.waiting.interval.kept).toBe(true);
-	expect(c.waiting.interval.mined.value).toBe('0x8');
+	for (const type of ['interval', 'manual']) {
+		expect(c.waiting[type].kept).toBe(true);
+		expect(c.waiting[type].mined.value).toBe('0x8');
+	}
 	expect(c.waiting.money.over.message).toContain('insufficient funds');
 	expect(c.waiting.money.whole).toBe(1);
 
@@ -220,8 +218,15 @@ export function assertQueuedTransactions(c: Record<string, any>) {
 	expect(c.sync.over.next).toBe(1);
 
 	expect(c.snapshot).toEqual({mined: 2, taken: null, again: 2});
-	expect(c.manual.mine).toContain('nonce too high');
-	expect(c.manual.funded).toBe(1);
-	expect(c.manual.poor).toContain('insufficient funds');
+	expect(c.manual).toEqual({
+		first: [null, 1, null, 1],
+		known: [true, false], // one waits, one is dropped
+		filled: 2,
+		poor: expect.stringContaining('insufficient funds'),
+		warned: 1,
+		warning: expect.stringMatching(
+			/cannot be mined and is dropped: insufficient funds/,
+		),
+	});
 	expect(c.reload).toEqual({sameHead: true, mined: 1});
 }

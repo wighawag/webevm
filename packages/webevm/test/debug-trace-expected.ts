@@ -29,8 +29,8 @@ export function assertDebugTrace(r: any, engine: string): void {
 		expect.stringMatching(/^-32000 .*its block was replaced/),
 		'0x2',
 	]);
-	expect(r.lost).toEqual({
-		asked: expect.stringMatching(/^-32000 .*is not where its record says/),
+	expect(r.waits).toEqual({
+		asked: expect.stringMatching(/^-32000 transaction not found/),
 		mined: 1,
 	});
 	expect(r.blockHash).toEqual({
