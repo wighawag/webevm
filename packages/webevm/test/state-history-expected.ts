@@ -79,16 +79,15 @@ export function assertStateHistory(c: Record<string, any>, label: string) {
 	expect(win.atHead40.sealed, label).toEqual([38, 39, 40]);
 	expect(win.atHead40.edge, label).toEqual({ok: '0x' + (40 - n).toString(16)});
 
-	// ---- A BATCH THAT THROWS MID-BLOCK: its writes belong to the next block ----
-	const m = c.midBlockThrow;
-	expect(m.refused, label).toContain('nonce too high');
+	// ---- A QUEUE WITH ONE THAT CANNOT RUN: what ran is in its block, and nowhere else ----
+	const m = c.leftOut;
 	expect(m.before, label).toEqual({
-		head: '0x1',
+		head: '0x2',
 		latest: '0x4d2',
-		at0: '0x0',
-		openHoldsTheWrite: true,
+		at1: '0x0',
+		openHoldsTheWrite: false,
 	});
-	expect(m.after, label).toEqual({head: '0x2', at1: '0x0', at2: '0x4d2'});
+	expect(m.after, label).toEqual({head: '0x3', at1: '0x0', at2: '0x4d2'});
 
 	// ---- WITHOUT THE OPTION: nothing sealed, below the head refused ----
 	const o = c.withoutHistory;
