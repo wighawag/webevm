@@ -1,5 +1,35 @@
 # embedded-eth-node
 
+## 0.19.0
+
+### Minor Changes
+
+- 8a00785: `debug_traceTransaction` and `debug_traceCall`, with the new `debugTrace` option of `createNode` and `webevm/debug-trace`. They need `evm2-wasm` 0.3 or later.
+  - Steps, `callTracer` and `prestateTracer`, in the format of Ethereum's specification. JavaScript tracers and `debug_traceBlock*` are not supported.
+  - On every engine: the trace runs on evm2, which is loaded at the first one. A transaction is run again exactly as it ran, and the request fails if it does not end as its receipt says.
+  - A trace that is too large is refused, with what to ask for instead. `offset` (with `limit`) asks for a window of steps, and `webevmOutlineTracer` for the calls and the jumps. Both are webevm's own, and may change.
+  - `debug_traceTransaction` works on the blocks of the `stateHistory` window.
+  - webevm-node has both. `cast run` and SolDB can use them.
+
+  `dumpState` with `stateHistory` has two more fields for each block (`history[].transactions`, and `history[].engine`). A dump of an older webevm loads as before, and an older webevm loads a new one.
+
+  webevm-node's log says "for a reason that was not found" where it said "but not when run again", which was wrong when the second run failed for another reason.
+
+- 00581cb: An engine that fails in the middle of its work, which is not a revert, no longer damages the chain. On the default engine a contract that called the precompile at `0x0a`, even in an `eth_call`, left its writes in the state, and with `stateHistory` or `computeStateRoot` no block could be mined afterwards.
+  - Whatever the engine wrote is undone, for a transaction, a whole block, a read, a trace or a state cheat, and the chain goes on. The request fails with `-32000` and `the engine (…) failed on …: … This is not a revert, and nothing it wrote was kept.`
+  - The transaction is dropped, and its nonce can be used again. `mine()` names it, and puts the others back in the queue, but for the later ones of the same sender. Interval mining mines the others.
+  - `evm_setAccount` with a parameter it refuses no longer writes half of the account.
+  - An `eth_call`, `eth_estimateGas` or `eth_fillTransaction` with a negative `value` is refused with `-32602` on every engine. evm2 and revm used to run it.
+  - A wasm engine that trapped is replaced by a new instance. It used to fail on everything afterwards.
+  - The precompile at `0x0a` (point evaluation, EIP-4844) works on the default engine, with the answers and the gas of evm2 and revm. Blob transactions are still not supported.
+
+- 6e4bdeb: A saved chain no longer fails to open, or opens a little different, after a contract was destroyed in the transaction that made it (default engine), or an EIP-7702 delegation was removed (revm and evm2).
+  - The code of such an account stayed in the state, and came back with the account at the next `loadState`, `evm_revert` or page reload. It now goes with the account, on every engine, and `loadState` gives nothing back. The default engine no longer runs a destroyed contract, and `eth_getCode` no longer answers a removed delegation.
+  - Chains saved by an earlier webevm open, including those that 0.18 refused, and those that went on after it had brought the account back. Nothing in the store is written before the chain has opened. When a log can be read in two ways and holds no state root that decides, it opens as the version that wrote it opens it, and a `console.warn` says so.
+  - webevm 0.18 opens what this version saves, but for a log in which a later block uses a destroyed contract, on the default engine. It leaves such a store as it is.
+  - The error for a saved chain that cannot be replayed says that the data is still there.
+  - A hand-written dump needs an account, with its code hash, for each `code` it has.
+
 ## 0.18.0
 
 ### Minor Changes
