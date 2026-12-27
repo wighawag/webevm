@@ -55,7 +55,10 @@ for (const engine of ['default', 'evm2'])
 		// the cheat after the head is part of what it was loaded with
 		expect(t.loadedThenMined).toEqual([5, 30, 'same']);
 
-		expect(t.refused).toBe('nonce too high');
-		expect(t.afterRefused).toEqual([[1, 0, 1]]);
+		expect(t.leftOut).toEqual([[1, 0, 0]]);
+		expect(t.filled).toEqual([
+			[1, 0, 0],
+			[2, 1, 'same'],
+		]);
 		await h.dispose();
 	});

@@ -924,6 +924,14 @@ export async function createNodeWithInternals(
 	const chainId = options.chainId ?? 31337;
 	const senderMode: SenderMode = options.senderMode ?? 'recover';
 	const miningConfig = options.miningConfig ?? {type: 'auto'};
+	/**
+	 * Whether a transaction is mined as it is sent. `miningConfig` says how it starts, and
+	 * `evm_setAutomine` changes it (ADR 0027). A timer is apart, and goes on either way.
+	 */
+	let automine = miningConfig.type === 'auto';
+	const hasTimer = miningConfig.type === 'interval';
+	/** How many blocks this node mined, for {@link persistingRequest}. */
+	let blocksMined = 0;
 	const baseFeePerGas = options.baseFeePerGas ?? 1_000_000_000n;
 	const gasPrice = options.gasPrice ?? 1_000_000_000n;
 	const maxPriorityFeePerGas = options.maxPriorityFeePerGas ?? 1_000_000_000n;
@@ -1177,6 +1185,16 @@ export async function createNodeWithInternals(
 	 * (a record that may be missing).
 	 */
 	let compactionNeeded = false;
+	/**
+	 * The job running now changed the state in a way no record describes. Kept apart
+	 * from {@link compactionNeeded}, which an earlier write that failed may have set
+	 * already: a revert after one passed for a read, and answered yes unsaved.
+	 */
+	let changedUnrecorded = false;
+	function needsBaseDump(): void {
+		compactionNeeded = true;
+		changedUnrecorded = true;
+	}
 	/**
 	 * THE STORE HOLDS NO BASE DUMP OF THIS CHAIN YET (it was empty, another
 	 * chain's, or an untagged one), and nothing has changed since this node
@@ -1461,7 +1479,7 @@ export async function createNodeWithInternals(
 	// not a change to it.
 	changeSets?.takeChangeSet();
 
-	// Pending raw txs awaiting the next mined block (manual/interval modes). Each
+	// Pending raw txs awaiting the next mined block (when it is not mined as it is sent). Each
 	// carries its SENDER, decided once at parse time by `parseTx`: the node derives
 	// the sender (or is told it), never the engine.
 	const pending: SubmittedTx[] = [];
@@ -1646,7 +1664,7 @@ export async function createNodeWithInternals(
 
 	/**
 	 * Mine `blocks` blocks now, with whatever is pending in the first (nothing
-	 * under auto mining), as anvil's `anvil_mine` does. Without an `interval` the
+	 * waits under automine), as anvil's `anvil_mine` does. Without an `interval` the
 	 * clock stamps each. With one, it first moves the clock on by `interval`
 	 * seconds and stamps the later of the clock and the parent plus `interval`:
 	 * 0 lets a block repeat its parent's timestamp (what viem's `mine()` sends by
@@ -1879,7 +1897,7 @@ export async function createNodeWithInternals(
 			return undefined;
 		const soon = block.header.timestamp + 1n;
 		const tick =
-			nextTick === undefined
+			nextTick === undefined || automine
 				? soon
 				: BigInt(Math.floor(nextTick / 1000)) + timeOffset;
 		return nextBlock(undefined, tick > soon ? tick : soon);
@@ -1909,6 +1927,13 @@ export async function createNodeWithInternals(
 				}
 				try {
 					await refuseIfSenderCannotSend(submitted);
+				} catch (error) {
+					// The state could not be read: that is not this one's doing.
+					if (!(error instanceof RpcError)) throw error;
+					refused(submitted, error);
+					continue;
+				}
+				try {
 					await run(submitted);
 					anyRan = true;
 				} catch (error) {
@@ -1927,23 +1952,23 @@ export async function createNodeWithInternals(
 	 * console-log entry, emits no head and writes no record, since it is a block
 	 * the chain already had.
 	 *
-	 * A transaction that cannot run fails the whole block, and the caller hears why.
-	 * With `asQueue` there is no such caller: it is left out, and waits when an
-	 * earlier nonce of its sender may still come. When the ENGINE fails, the block is taken
-	 * back whole, and `fromQueue` puts the others back in the queue (ADR 0025).
+	 * One transaction sent alone fails when it cannot run, and there is no block. FROM THE
+	 * QUEUE, one that cannot run is left out, and the others are mined: it waits when an
+	 * earlier nonce of its sender may still come, and is dropped otherwise (ADR 0022, 0027).
+	 *
+	 * When the ENGINE fails (ADR 0025), nothing of the block is kept, and there is none, if
+	 * the one it failed on `fails` the block. The others are back in the queue.
 	 */
 	async function executeAndMine(
 		submitted: SubmittedTx[],
 		{
 			replay,
-			asQueue = false,
 			fromQueue = false,
-			replaces,
+			fails = () => false,
 		}: {
 			replay?: PersistedBlockRecord;
-			asQueue?: boolean;
 			fromQueue?: boolean;
-			replaces?: {by: SubmittedTx; one: SubmittedTx};
+			fails?: (one: SubmittedTx) => boolean;
 		} = {},
 	): Promise<{blockNumber: number; blockHash: string; txHashes: string[]}> {
 		// The store's base dump, if it is owed, goes first: it is the state this
@@ -2001,7 +2026,9 @@ export async function createNodeWithInternals(
 		let committed: SubmittedTx | undefined;
 		/** The transactions the block has. */
 		const txs: SubmittedTx[] = [];
-		/** The one that runs, when not `asQueue`. */
+		/** Those a queue leaves out for good, in this block. */
+		const leftOut = new Set<SubmittedTx>();
+		/** The one that runs, when it was sent alone. The one that failed the block, else. */
 		let current: SubmittedTx | undefined;
 		try {
 			const execute = async (one: SubmittedTx) => {
@@ -2022,7 +2049,7 @@ export async function createNodeWithInternals(
 				// installed one happens to speak. Nothing has been committed for this
 				// transaction when it throws: no receipt is built, no log is recorded, and
 				// the block below is never stored.
-				if (!asQueue)
+				if (!fromQueue)
 					await refuseIfSenderCannotSend(one).catch((e: unknown) => {
 						throw e instanceof RpcError
 							? e
@@ -2088,23 +2115,26 @@ export async function createNodeWithInternals(
 				txs.push(one);
 				txIndex++;
 			};
-			if (asQueue)
+			if (fromQueue)
 				pending.unshift(
 					...(await runQueued(submitted, execute, (one, error) => {
 						refusals.set(one, error);
+						leftOut.add(one);
 						// Its writes are in the state already: the block cannot go on without it.
-						if (committed === one) throw error;
-						console.warn(
-							`webevm: the queued transaction ${txHashOf(one.tx)} cannot be mined and is dropped: ${(error as Error).message}`,
-						);
+						if (committed === one || (error instanceof Broken && fails(one))) {
+							current = one;
+							throw error;
+						}
+						sayDropped(one, error);
 					})),
 				);
 			else for (current of submitted) await execute(current);
 		} catch (e) {
 			// A queue leaves out what is refused, so what comes from one is never a refusal.
 			// Nor is what comes after the engine ran it, when its answer is not usable.
+			let failure: unknown = e;
 			const isOver = current !== undefined && committed === current;
-			if (e instanceof Broken || asQueue || isOver) {
+			if (e instanceof Broken || fromQueue || isOver) {
 				undo.undo();
 				for (const [h, [receipt, tx]] of replaced) {
 					if (receipt) receipts.set(h, receipt);
@@ -2113,44 +2143,31 @@ export async function createNodeWithInternals(
 					else transactions.delete(h);
 				}
 				if (fromQueue) {
-					// This one is not tried again: it would fail every block it is in. If it had
-					// taken the place of one that waited, that one has it back.
-					const back = replaces?.by === current ? replaces?.one : undefined;
-					// Without that, those of its sender that come after it go too: their nonce now
-					// never comes, so they would be refused, and the block with them. (A queue on a
-					// timer lets them wait.)
-					const isOut = (one: SubmittedTx) =>
-						one === current ||
-						refusals.has(one) ||
-						(current !== undefined &&
-							!back &&
-							one.sender.equals(current.sender) &&
-							one.tx.nonce > current.tx.nonce);
-					const others = submitted.filter((one) => !isOut(one));
-					const after = submitted.length - others.length - 1;
-					pending.unshift(
-						...submitted
-							.map((one) => (one === current && back ? back : one))
-							.filter((one) => !isOut(one)),
-					);
+					// This one is not tried again: it would fail every block it is in.
+					const others = submitted.filter((one) => !leftOut.has(one));
+					pending.unshift(...others);
+					if (!(failure instanceof RpcError))
+						failure = new Broken(
+							current === undefined
+								? 'this block'
+								: `transaction ${txHashOf(current.tx)}`,
+							failure,
+						);
 					if (current !== undefined)
-						(e as Error).message +=
-							(back
-								? ' The transaction is dropped, and the one it replaced waits again.'
-								: ` The transaction is dropped${after > 0 ? `, with the ${after} that its sender sent after it` : ''}, and its nonce can be used again.`) +
+						(failure as Error).message +=
+							' The transaction is dropped, and its nonce can be used again.' +
 							(others.length > 0 ? ' The others wait for the next block.' : '');
 				}
 			} else {
 				undo.keep();
-				if (executed && !replay) compactionNeeded = true;
+				if (executed && !replay) needsBaseDump();
 			}
 			putBack();
-			throw asQueue && !(e instanceof RpcError)
-				? new Broken('this block', e)
-				: e;
+			throw failure;
 		}
 		undo.keep();
 		putBack();
+		blocksMined++;
 
 		allLogs.push(...blockLogs);
 		// The root BEFORE the record is taken below: `currentStateRoot` applies the
@@ -2259,18 +2276,50 @@ export async function createNodeWithInternals(
 	}
 
 	/**
-	 * Mine what is queued. Under interval mining the queue holds the transactions of
-	 * clients that know nothing of each other, and a timer has nobody to refuse one to,
-	 * so one that cannot run must not cost the others their block. Under manual mining
-	 * the caller of `mine()` queued them, and hears of the first that cannot run.
+	 * Mine what is queued, and can run. Whoever calls `mine()` under manual mining hears of
+	 * an engine that failed on one of them. A timer has nobody to tell.
 	 */
-	async function mineBlock(replaces?: {by: SubmittedTx; one: SubmittedTx}) {
+	async function mineBlock(fails = (_: SubmittedTx) => !automine && !hasTimer) {
 		const batch = pending.splice(0, pending.length);
-		return executeAndMine(batch, {
-			asQueue: miningConfig.type === 'interval',
-			fromQueue: true,
-			replaces,
-		});
+		return executeAndMine(batch, {fromQueue: true, fails});
+	}
+
+	function sayDropped(one: SubmittedTx, error: unknown): void {
+		console.warn(
+			`webevm: the queued transaction ${txHashOf(one.tx)} cannot be mined and is dropped: ${(error as Error).message}`,
+		);
+	}
+
+	/**
+	 * `evm_setAutomine`: what waits, and can run, is mined as soon as it is turned on. When
+	 * none can, there is no block, and those it would have dropped are dropped all the same:
+	 * nothing may mine for long, and nobody would hear of them.
+	 */
+	async function setAutomine(on: boolean): Promise<void> {
+		const was = automine;
+		automine = on;
+		if (!on) return;
+		try {
+			const dropped = new Map<SubmittedTx, unknown>();
+			for (const one of pending) {
+				try {
+					await refuseIfSenderCannotSend(one);
+				} catch (e) {
+					if (!(e instanceof RpcError)) throw new Broken('this request', e);
+					if (!e.message.startsWith('nonce too high')) dropped.set(one, e);
+					continue; // no block for this one alone
+				}
+				await mineBlock();
+				return;
+			}
+			for (const [one, error] of dropped) {
+				pending.splice(pending.indexOf(one), 1);
+				sayDropped(one, error);
+			}
+		} catch (e) {
+			automine = was; // a request that fails turns nothing on
+			throw e;
+		}
 	}
 
 	/**
@@ -2287,18 +2336,26 @@ export async function createNodeWithInternals(
 		return pending.length === 0 ? read(nextBlock()) : rehearse(pending, read);
 	}
 
+	/** What {@link rehearse} says of the transaction it judges. */
+	interface Verdict {
+		runs?: true;
+		refusal?: unknown;
+		/** The engine failed on another one, which mining will drop. */
+		anotherBreaks?: true;
+	}
+
 	/**
 	 * Run `queued` as the next block will, `read` what that leaves, and put everything
-	 * back. `judged` is judged at its turn and not executed: `couldRun` says whether it
-	 * could, and is undefined when it still waits for an earlier nonce.
+	 * back. `judged` is judged at its turn and not executed: `verdict` says whether it
+	 * could run, or why not, and has neither when it still waits for an earlier nonce.
 	 */
 	async function rehearse<T>(
 		queued: readonly SubmittedTx[],
-		read: (block: Block, couldRun?: boolean) => Promise<T>,
+		read: (block: Block, verdict: Verdict) => Promise<T>,
 		judged?: SubmittedTx,
 	): Promise<T> {
 		const block = nextBlock();
-		let couldRun: boolean | undefined;
+		const verdict: Verdict = {};
 		const {depth} = sm;
 		await sm.checkpoint();
 		try {
@@ -2306,17 +2363,18 @@ export async function createNodeWithInternals(
 				queued,
 				async (one) => {
 					if (one === judged) {
-						couldRun = true;
+						verdict.runs = true;
 						return;
 					}
 					await transact(one, block);
 				},
-				(one) => {
+				(one, error) => {
 					// The mining that meets the others says so.
-					if (one === judged) couldRun = false;
+					if (one === judged) verdict.refusal = error;
+					else if (error instanceof Broken) verdict.anotherBreaks = true;
 				},
 			);
-			return await read(block, couldRun);
+			return await read(block, verdict);
 		} finally {
 			sm.revertTo(depth);
 		}
@@ -2568,12 +2626,12 @@ export async function createNodeWithInternals(
 	 * one answer whatever is installed.
 	 *
 	 * WHY AT MINE-TIME rather than at submit, unlike its siblings: these answers
-	 * CHANGE WITH TIME. In `manual`/`interval` mining a consumer submits nonce 0 and
+	 * CHANGE WITH TIME. When transactions wait for a block, a consumer submits nonce 0 and
 	 * nonce 1 back to back, and at submit the second is a nonce this node has not
 	 * reached; by the time the batch is mined, the first has advanced it. The same
 	 * goes for the money. So the reading is taken at the last possible moment —
 	 * immediately before the engine would execute it — against the state the
-	 * transaction is actually about to run on. Under interval mining it is ALSO taken
+	 * transaction is actually about to run on. Then it is ALSO taken
 	 * at submit, for what can be told then: see {@link refuseIfItWouldBeDropped}.
 	 *
 	 * THE VOCABULARY IS geth's leading clause (`nonce too low` / `nonce too high` /
@@ -2679,8 +2737,8 @@ export async function createNodeWithInternals(
 	}
 
 	/**
-	 * Under interval mining, REFUSE AT SUBMIT what the timer would drop: it has nobody
-	 * to tell why, so the client would wait for ever for a hash that never gets mined
+	 * REFUSE AT SUBMIT what a queue would drop when it is mined: nobody is told why
+	 * then, so the client would wait for ever for a hash that never gets mined
 	 * (ADR 0022).
 	 *
 	 * Only what can be told now. The money is the head's, for this transaction alone:
@@ -2709,12 +2767,57 @@ export async function createNodeWithInternals(
 			(await pureRead(() =>
 				rehearse(
 					queued,
-					async (_, couldRun) =>
-						couldRun ?? canPay(await sm.getAccount(sender)),
+					async (_, {runs, refusal}) =>
+						refusal === undefined &&
+						(runs === true || canPay(await sm.getAccount(sender))),
 					submitted,
 				),
 			));
 		if (!funded) refuseIfSenderCannotPay(tx, sender, account);
+	}
+
+	/**
+	 * Why `submitted` cannot run in a block mined now from `queued`, which has it, and
+	 * whether it `waits`: a later block may run it. Undefined too when an earlier one
+	 * breaks the engine: mining drops that one, which would otherwise be counted, and
+	 * refuse this one, for ever.
+	 */
+	async function refusalAtItsTurn(
+		submitted: SubmittedTx,
+		queued: readonly SubmittedTx[],
+	): Promise<{error: Error; waits: boolean} | undefined> {
+		let waits = true;
+		try {
+			await pureRead(() =>
+				rehearse(
+					queued,
+					async (_, {runs, refusal, anotherBreaks}) => {
+						if (runs || anotherBreaks) return;
+						if (refusal === undefined)
+							return refuseIfSenderCannotSend(submitted);
+						waits = false;
+						throw refusal;
+					},
+					submitted,
+				),
+			);
+			return undefined;
+		} catch (e) {
+			const error = e instanceof RpcError ? e : new Broken('this request', e);
+			return {error, waits};
+		}
+	}
+
+	/** For who sent again, and waits for the receipt of, one that waits for a nonce. */
+	function stillWaits(e: Error): Error {
+		// What a nonce too high goes on to say, sign it with another nonce, would run it twice.
+		const why = e.message.startsWith('nonce too high')
+			? e.message.slice(0, e.message.indexOf('. ') + 1)
+			: e.message;
+		return new RpcError(
+			-32000,
+			`${why} It was sent before, and still waits: it is mined once it can run, so do not sign it again with another nonce.`,
+		);
 	}
 
 	/**
@@ -2834,33 +2937,62 @@ export async function createNodeWithInternals(
 			first === undefined
 				? [...pending, submitted]
 				: pending.map((one) => (one === first ? submitted : one));
-		if (miningConfig.type === 'interval' && !again)
-			await refuseIfItWouldBeDropped(submitted, queued);
+		// Said now: what a queue drops, only the console hears of.
+		if (automine) {
+			// Judged at its turn: what waits, and can run, runs before it.
+			const refusal =
+				pending.length > 0 && (await refusalAtItsTurn(submitted, queued));
+			if (refusal) {
+				if (!again) throw refusal.error;
+				if (!refusal.waits) {
+					// The next block would drop it, and there may be none: its sender hears it now.
+					pending.splice(pending.indexOf(submitted), 1);
+					throw refusal.error;
+				}
+				// It was accepted, and waits.
+				if (!sync) return txHashOf(submitted.tx);
+				throw stillWaits(refusal.error);
+			}
+		} else if (!again) await refuseIfItWouldBeDropped(submitted, queued);
 		if (first !== undefined && !again) refuseIfUnderpriced(submitted.tx, first);
 		const h = txHashOf(submitted.tx);
-		if (miningConfig.type === 'auto') {
+		if (automine && pending.length === 0) {
 			await executeAndMine([submitted]);
 		} else {
+			// (Under automine the queue holds what waits for a nonce, and may run after this.)
 			pending.splice(0, pending.length, ...queued);
-			if (sync) {
+			if (sync || automine) {
 				refusals.delete(submitted); // from a block an `evm_revert` took back
 				try {
+					// This call hears of its own, and of all under manual mining.
 					await mineBlock(
-						first === undefined || again
-							? undefined
-							: {by: submitted, one: first},
+						(one) => one === submitted || (!automine && !hasTimer),
 					);
 				} catch (e) {
 					// Another one failed the block, and those that wait are back in the queue.
 					// This call did not send its own: what waited before it still waits.
 					const waits = pending.indexOf(submitted);
-					if (waits !== -1)
+					if (waits !== -1) {
 						pending.splice(waits, 1, ...(first === undefined ? [] : [first]));
-					else if (first !== undefined && !again && refusals.has(submitted))
-						pending.unshift(first);
+						if (!again)
+							(e as Error).message +=
+								' The one this call sent does not wait: send it again.';
+					} else if (refusals.has(submitted)) {
+						const replaced = first !== undefined && !again;
+						if (replaced) pending.unshift(first);
+						const said = e as Error;
+						if (!said.message.includes(h))
+							// The block failed on another one, and this one was refused before that.
+							said.message += ` The one this call sent was refused: ${(refusals.get(submitted) as Error).message}`;
+						else if (replaced)
+							said.message = said.message.replace(
+								'and its nonce can be used again',
+								'and the one it was to replace waits again',
+							);
+					}
 					throw e;
 				}
-				// Interval mining leaves out what cannot run, and this caller hears why.
+				// A queue leaves out what cannot run, and this caller hears why.
 				if (refusals.has(submitted)) {
 					// The one it replaced was accepted: it is for the next block to judge.
 					if (first !== undefined && !again) pending.unshift(first);
@@ -2871,7 +3003,10 @@ export async function createNodeWithInternals(
 					// What waited before this call still waits: this one, sent again, or the one
 					// it replaced.
 					pending.splice(waits, 1, ...(first === undefined ? [] : [first]));
-					await refuseIfSenderCannotSend(submitted);
+					if (!again || sync)
+						await refuseIfSenderCannotSend(submitted).catch((e) => {
+							throw again ? stillWaits(e) : e;
+						});
 				}
 			}
 		}
@@ -2882,8 +3017,8 @@ export async function createNodeWithInternals(
 
 	/**
 	 * The nonce `address` sends with next: its account nonce, advanced past each
-	 * CONTIGUOUS queued transaction of its own (manual/interval mining; the queue
-	 * is always empty under auto mining). Contiguous, as geth counts it: a queued
+	 * CONTIGUOUS queued transaction of its own (under automine only one that
+	 * waited when it was turned on). Contiguous, as geth counts it: a queued
 	 * nonce beyond a gap does not advance it, because that transaction will not
 	 * execute until the gap is filled.
 	 */
@@ -2976,7 +3111,7 @@ export async function createNodeWithInternals(
 	 *    number, hash or EIP-1898 `{blockNumber}` / `{blockHash}` object that names
 	 *    the HEAD block. Pinning to the block you just read is the common case and it
 	 *    is almost always the head, so it must keep working. (`pending` is the head
-	 *    because in `manual`/`interval` mining the queued transactions have not
+	 *    because without automine the queued transactions have not
 	 *    executed yet; the exceptions are the estimates, which run them first and
 	 *    are measured in the next block (`afterQueued`), and `eth_getTransactionCount`, which adds the sender's queued
 	 *    transactions so that two sends before a mine get two nonces. `safe` and
@@ -3363,13 +3498,8 @@ export async function createNodeWithInternals(
 	function logToRpc(l: SerializedLog) {
 		const stored = blockStore.get(l.blockNumber);
 		if (!stored) {
-			// NOT unreachable today: when a manual/interval batch has a transaction
-			// refused mid-batch, the receipts of the transactions before it are
-			// already recorded, naming a block that is never stored (hole 2 of the
-			// backlog task `two-remaining-holes-in-the-submit-and-mine-refusal-path`).
-			// Such a receipt names a block that does not exist, so it is refused
-			// loudly here rather than served without a timestamp, or with whatever
-			// block later reuses the number. Closing that hole makes this unreachable.
+			// Not reachable: a block that is refused leaves no receipt (ADR 0027). Refused
+			// loudly rather than served without a timestamp.
 			throw new Error(`log names block ${l.blockNumber}, which the node lacks`);
 		}
 		return {
@@ -4698,7 +4828,7 @@ export async function createNodeWithInternals(
 					return numHex((await accountAt(k, address))?.nonce ?? 0n);
 				// `pending` COUNTS THE QUEUED TRANSACTIONS, the one state read where it
 				// differs from the head: a client picking a nonce asks for `pending`
-				// (viem does by default), and in manual/interval mining two sends
+				// (viem does by default), and without automine two sends
 				// before a mine would otherwise get the SAME nonce, the second then
 				// refused at mine time as a replay.
 				return numHex(
@@ -4889,10 +5019,25 @@ export async function createNodeWithInternals(
 				timestampInterval = undefined;
 				return was;
 			}
+			case 'evm_setAutomine':
+			case 'anvil_setAutomine': {
+				// params: [boolean], under anvil's two names. Returns null, as anvil does
+				// (Hardhat: true).
+				if (typeof params[0] !== 'boolean')
+					throw new RpcError(
+						-32602,
+						`${args.method}: expected true or false, got ${JSON.stringify(params[0])}`,
+					);
+				await setAutomine(params[0]);
+				return null;
+			}
+			case 'hardhat_getAutomine':
+			case 'anvil_getAutomine':
+				return automine;
 			case 'evm_mine': {
 				// params: [], [timestamp], or [{timestamp?, blocks?}] (anvil's and
 				// ganache's options) — mine `blocks` (default 1) blocks NOW, the first
-				// with whatever is pending (nothing under auto mining, so an empty
+				// with whatever is pending (mostly nothing under automine, so an empty
 				// block): the RPC form of `node.mine()`. A timestamp is
 				// `evm_setNextBlockTimestamp` for the first. Returns "0x0", as anvil
 				// and ganache do.
@@ -5434,7 +5579,7 @@ export async function createNodeWithInternals(
 	 *     read the same until the next block is mined, but then the old head would
 	 *     read the cheats where a node that never reverted reads the values before
 	 *     them. So the records are kept unfolded and put back after the load.
-	 *   - the PENDING transactions (manual and interval mining): Hardhat restores
+	 *   - the PENDING transactions (when they wait for a block): Hardhat restores
 	 *     its mem pool (EDR crates/edr_provider/src/data.rs, `make_snapshot` /
 	 *     `revert_to_snapshot`, `mem_pool`) and anvil its pool (foundry
 	 *     crates/anvil/src/eth/api.rs, `evm_snapshot` / `evm_revert`,
@@ -6014,8 +6159,11 @@ export async function createNodeWithInternals(
 	async function logged<T>(job: () => Promise<T>): Promise<T> {
 		if (logAdapter === undefined) return job();
 		const neededBefore = compactionNeeded;
+		changedUnrecorded = false;
 		const changed = () =>
-			journal.length > 0 || (compactionNeeded && !neededBefore);
+			journal.length > 0 ||
+			changedUnrecorded ||
+			(compactionNeeded && !neededBefore);
 		let out: T;
 		try {
 			out = await job();
@@ -6090,15 +6238,23 @@ export async function createNodeWithInternals(
 	}
 	async function persistingRequest(args: RequestArguments): Promise<unknown> {
 		if (logAdapter !== undefined) return logged(() => loggingRequest(args));
-		const out = await baseRequest(args);
+		const mined = blocksMined;
+		let out: unknown;
+		try {
+			out = await baseRequest(args);
+		} catch (e) {
+			// Refused, and the block of the others was mined all the same. The refusal is
+			// what this caller hears, whatever the store says.
+			if (blocksMined !== mined)
+				await persistIfNeeded().catch((failed) =>
+					console.error('webevm: the chain could not be saved.', failed),
+				);
+			throw e;
+		}
 		if (
-			((args.method === 'eth_sendRawTransaction' ||
-				args.method === 'eth_sendRawTransactionSync' ||
-				args.method === 'evm_sendRawTransactionAs' ||
-				args.method === 'evm_sendRawTransactionSyncAs') &&
-				miningConfig.type === 'auto') ||
-			// The mining cheats mine under every mining config, as `node.mine()`
-			// does, so they persist like `mine()` does.
+			// Whatever mined: a transaction, a mining cheat, automine turned on.
+			blocksMined !== mined ||
+			// (told to mine none, they save all the same)
 			args.method === 'evm_mine' ||
 			args.method === 'anvil_mine' ||
 			args.method === 'hardhat_mine' ||
@@ -6152,7 +6308,7 @@ export async function createNodeWithInternals(
 			(args.method === 'evm_revert' || args.method === 'anvil_revert') &&
 			out === true
 		)
-			compactionNeeded = true;
+			needsBaseDump();
 		return out;
 	}
 
@@ -6164,7 +6320,7 @@ export async function createNodeWithInternals(
 				await loadState(state);
 			} finally {
 				// Even a load that failed part way may have written state.
-				compactionNeeded = true;
+				needsBaseDump();
 			}
 		});
 	}

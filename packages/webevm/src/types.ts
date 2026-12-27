@@ -860,7 +860,10 @@ export interface NodeOptions {
 	 * local chain you control.
 	 */
 	senderMode?: SenderMode;
-	/** Mining strategy. Default {type:'auto'}. */
+	/**
+	 * Mining strategy. Default {type:'auto'}. `evm_setAutomine` turns mining at once on or off
+	 * afterwards, on this node only: it is not saved. A timer goes on either way.
+	 */
 	miningConfig?: MiningConfig;
 	/**
 	 * Optional persistence adapter (e.g. IndexedDB). One with `loadLog` /
@@ -1078,7 +1081,7 @@ export interface BlockEnv {
 export interface SlimNode {
 	/** EIP-1193 request. Async ⇒ same object works on main thread or over comlink. */
 	request(args: RequestArguments): Promise<unknown>;
-	/** Mine one block now (only matters in manual/interval modes). */
+	/** Mine one block now, with what waits and can run. */
 	mine(): Promise<{blockNumber: number; blockHash: string; txHashes: string[]}>;
 	/** Serialize all state to a plain object (live-set-sized; no trie/RLP walk). */
 	dumpState(): Promise<SerializedState>;
