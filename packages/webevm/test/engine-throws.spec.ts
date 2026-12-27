@@ -116,8 +116,12 @@ for (const engine of ['default', 'revm', 'evm2'])
 			`${failed('ITSELF')} The transaction is dropped, and its nonce can be used again.`,
 		);
 
+		expect(queues.both).toEqual([
+			`${failed('THE OTHER')} The transaction is dropped, and its nonce can be used again. The others wait for the next block. The one this call sent was refused: insufficient funds`,
+			'waits,waits',
+		]);
 		expect(queues.replaced).toEqual([
-			`${failed('THE NEW ONE')} The transaction is dropped, and its nonce can be used again. The others wait for the next block.`,
+			`${failed('THE NEW ONE')} The transaction is dropped, and the one it was to replace waits again. The others wait for the next block.`,
 			'waits,waits',
 			'no error',
 			'mined,mined',

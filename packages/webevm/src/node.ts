@@ -2115,9 +2115,7 @@ export async function createNodeWithInternals(
 							current = one;
 							throw error;
 						}
-						console.warn(
-							`webevm: the queued transaction ${txHashOf(one.tx)} cannot be mined and is dropped: ${(error as Error).message}`,
-						);
+						sayDropped(one, error);
 					})),
 				);
 			else for (current of submitted) await execute(current);
@@ -2276,21 +2274,37 @@ export async function createNodeWithInternals(
 		return executeAndMine(batch, {fromQueue: true, fails});
 	}
 
-	/** `evm_setAutomine`: what waits, and can run, is mined as soon as it is turned on. */
+	function sayDropped(one: SubmittedTx, error: unknown): void {
+		console.warn(
+			`webevm: the queued transaction ${txHashOf(one.tx)} cannot be mined and is dropped: ${(error as Error).message}`,
+		);
+	}
+
+	/**
+	 * `evm_setAutomine`: what waits, and can run, is mined as soon as it is turned on. When
+	 * none can, there is no block, and those it would have dropped are dropped all the same:
+	 * nothing may mine for long, and nobody would hear of them.
+	 */
 	async function setAutomine(on: boolean): Promise<void> {
 		const was = automine;
 		automine = on;
 		if (!on) return;
 		try {
+			const dropped = new Map<SubmittedTx, unknown>();
 			for (const one of pending) {
 				try {
 					await refuseIfSenderCannotSend(one);
 				} catch (e) {
 					if (!(e instanceof RpcError)) throw new Broken('this request', e);
+					if (!e.message.startsWith('nonce too high')) dropped.set(one, e);
 					continue; // no block for this one alone
 				}
 				await mineBlock();
 				return;
+			}
+			for (const [one, error] of dropped) {
+				pending.splice(pending.indexOf(one), 1);
+				sayDropped(one, error);
 			}
 		} catch (e) {
 			automine = was; // a request that fails turns nothing on
@@ -2753,28 +2767,47 @@ export async function createNodeWithInternals(
 	}
 
 	/**
-	 * Why `submitted` cannot run in a block mined now from `queued`, which has it.
-	 * Undefined too when an earlier one breaks the engine: mining drops that one, which
-	 * would otherwise be counted, and refuse this one, for ever.
+	 * Why `submitted` cannot run in a block mined now from `queued`, which has it, and
+	 * whether it `waits`: a later block may run it. Undefined too when an earlier one
+	 * breaks the engine: mining drops that one, which would otherwise be counted, and
+	 * refuse this one, for ever.
 	 */
 	async function refusalAtItsTurn(
 		submitted: SubmittedTx,
 		queued: readonly SubmittedTx[],
-	): Promise<unknown> {
+	): Promise<{error: Error; waits: boolean} | undefined> {
+		let waits = true;
 		try {
-			return await pureRead(() =>
+			await pureRead(() =>
 				rehearse(
 					queued,
 					async (_, {runs, refusal, anotherBreaks}) => {
-						if (runs || refusal !== undefined || anotherBreaks) return refusal;
-						await refuseIfSenderCannotSend(submitted); // it waits, for this nonce
+						if (runs || anotherBreaks) return;
+						if (refusal === undefined)
+							return refuseIfSenderCannotSend(submitted);
+						waits = false;
+						throw refusal;
 					},
 					submitted,
 				),
 			);
+			return undefined;
 		} catch (e) {
-			return e instanceof RpcError ? e : new Broken('this request', e);
+			const error = e instanceof RpcError ? e : new Broken('this request', e);
+			return {error, waits};
 		}
+	}
+
+	/** For who sent again, and waits for the receipt of, one that waits for a nonce. */
+	function stillWaits(e: Error): Error {
+		// What a nonce too high goes on to say, sign it with another nonce, would run it twice.
+		const why = e.message.startsWith('nonce too high')
+			? e.message.slice(0, e.message.indexOf('. ') + 1)
+			: e.message;
+		return new RpcError(
+			-32000,
+			`${why} It was sent before, and still waits: it is mined once it can run, so do not sign it again with another nonce.`,
+		);
 	}
 
 	/**
@@ -2900,9 +2933,15 @@ export async function createNodeWithInternals(
 			const refusal =
 				pending.length > 0 && (await refusalAtItsTurn(submitted, queued));
 			if (refusal) {
-				// Sent again, and it still waits: it was accepted.
-				if (again && !sync) return txHashOf(submitted.tx);
-				throw refusal;
+				if (!again) throw refusal.error;
+				if (!refusal.waits) {
+					// The next block would drop it, and there may be none: its sender hears it now.
+					pending.splice(pending.indexOf(submitted), 1);
+					throw refusal.error;
+				}
+				// It was accepted, and waits.
+				if (!sync) return txHashOf(submitted.tx);
+				throw stillWaits(refusal.error);
 			}
 		} else if (!again) await refuseIfItWouldBeDropped(submitted, queued);
 		if (first !== undefined && !again) refuseIfUnderpriced(submitted.tx, first);
@@ -2928,8 +2967,19 @@ export async function createNodeWithInternals(
 						if (!again)
 							(e as Error).message +=
 								' The one this call sent does not wait: send it again.';
-					} else if (first !== undefined && !again && refusals.has(submitted))
-						pending.unshift(first);
+					} else if (refusals.has(submitted)) {
+						const replaced = first !== undefined && !again;
+						if (replaced) pending.unshift(first);
+						const said = e as Error;
+						if (!said.message.includes(h))
+							// The block failed on another one, and this one was refused before that.
+							said.message += ` The one this call sent was refused: ${(refusals.get(submitted) as Error).message}`;
+						else if (replaced)
+							said.message = said.message.replace(
+								'and its nonce can be used again',
+								'and the one it was to replace waits again',
+							);
+					}
 					throw e;
 				}
 				// A queue leaves out what cannot run, and this caller hears why.
@@ -2943,7 +2993,10 @@ export async function createNodeWithInternals(
 					// What waited before this call still waits: this one, sent again, or the one
 					// it replaced.
 					pending.splice(waits, 1, ...(first === undefined ? [] : [first]));
-					if (!again || sync) await refuseIfSenderCannotSend(submitted);
+					if (!again || sync)
+						await refuseIfSenderCannotSend(submitted).catch((e) => {
+							throw again ? stillWaits(e) : e;
+						});
 				}
 			}
 		}

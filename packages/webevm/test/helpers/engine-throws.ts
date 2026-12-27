@@ -507,6 +507,38 @@ async function queues({makeEngine}: EngineThrowsWorld) {
 			broken,
 			'ITSELF',
 		);
+		// this call's own replaces one and cannot pay at its turn, and another breaks the
+		// block: the caller hears of both, and the one it replaced waits again
+		{
+			const t = await setUp({type: 'manual'});
+			const pays = (nonce: number, gwei: bigint) =>
+				accounts[0].signTransaction({
+					chainId: 31337,
+					type: 'eip1559',
+					nonce,
+					to: PLAIN,
+					value: 6n * 10n ** 17n,
+					gas: 100_000n,
+					maxFeePerGas: gwei * 10n ** 9n,
+					maxPriorityFeePerGas: gwei,
+				});
+			await t.ask('evm_setBalance', accounts[0].address, '0xde0b6b3a7640000');
+			const waiting = [
+				await t.ask('eth_sendRawTransaction', await pays(0, 3n)),
+				await t.send(0, 1, PLAIN),
+			];
+			const other = await t.send(1, 0, breaks);
+			const error = await said(
+				t.ask('eth_sendRawTransactionSync', await pays(1, 30n)),
+			);
+			out.both = [
+				error
+					.replace(other, 'THE OTHER')
+					.replace(/(insufficient funds).*/s, '$1'),
+				await t.status(waiting),
+			];
+			await t.end();
+		}
 		// one that takes the place of a waiting one, and breaks the engine
 		const waiting = [await t.send(2, 0, PLAIN), await t.send(2, 1, PLAIN)];
 		const instead = await accounts[2].signTransaction({

@@ -87,6 +87,14 @@ for (const engine of ['default', 'revm', 'evm2'])
 				[1, 1],
 			],
 		});
+		const stillWaits = expect.stringMatching(
+			/^-32000 nonce too high: address 0x\w+, tx: 1, state: 0\. It was sent before, and still waits: it is mined once it can run, so do not sign it again with another nonce\.$/,
+		);
+		expect(t.words).toEqual({
+			words: [stillWaits, true, true, stillWaits, true, true],
+			dropped: [1, true, false, true, true],
+			again: ['-32000 nonce too low', false],
+		});
 		expect(t.timer).toEqual({start: false, at: true, more: true});
 
 		const {wrong, ran} = t.model;

@@ -572,7 +572,7 @@ const collected: Record<string, unknown>[] = [];
  * manager refusing an unbalanced commit or revert. Still zero bytes of any wasm engine.
  *
  * Mining turned on and off, and a queue that mines what can run (ADR 0027): 546.3 ->
- * 547.0 KB raw. All of it is `node.ts`.
+ * 547.8 KB raw. All of it is `node.ts`.
  *
  * Raw bytes are esbuild-deterministic, so that bound is exact. The gzip bound
  * carries 1% of slack because the zlib shipped with different Node builds does
@@ -588,7 +588,7 @@ const collected: Record<string, unknown>[] = [];
  * read 424.7. Run `pnpm build` before trusting this test, which is why the repo's
  * `verify` is `format:check && build && test`, in that order.
  */
-const DEFAULT_ENTRY_BASELINE = {rawKB: 547, gzipKB: 168.6};
+const DEFAULT_ENTRY_BASELINE = {rawKB: 547.8, gzipKB: 168.8};
 const GZIP_SLACK = 1.01;
 
 // Build + serve once for the whole file (the cut contains all backends).

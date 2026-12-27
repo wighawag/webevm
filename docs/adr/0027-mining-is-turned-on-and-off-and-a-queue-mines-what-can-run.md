@@ -27,7 +27,7 @@ anvil 1.7.1 and Hardhat 3 (EDR) were asked the same things, over HTTP:
 
 **What would be dropped is refused when it is sent**, whenever transactions wait (ADR 0022, for a timer). The caller hears it there, as on both nodes. `manual` mining used to accept it and fail later.
 
-**`evm_setAutomine(true)` mines what waits**, when something can run. If it left them for the next one sent, a client that waits for a receipt would wait for ever. No block is mined when none could be sent now.
+**`evm_setAutomine(true)` mines what waits**, when something can run. If it left them for the next one sent, a client that waits for a receipt would wait for ever. No block is mined when none could be sent now, but what one would drop is dropped, with the same `console.warn`: nothing else may mine for long. Under automine, a transaction that still waits, sent again, is mined if it can run. It answers with its hash if it waits for a nonce, and otherwise it is dropped and its sender told why. `eth_sendRawTransactionSync` cannot give a receipt, so it fails, and says that the transaction still waits.
 
 **What still waits then may run with a later one**, in the same block. A transaction sent meanwhile is judged at its turn, after what waits and can run, as an estimate and the `pending` transaction count already assume. After an `evm_revert` something can wait that is ready to run: the node has its nonce counted, and must not refuse the next one. When the node does refuse it, the reason is the one it has at its turn. A replacement of it follows the same rule as before (10% more).
 

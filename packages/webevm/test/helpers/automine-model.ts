@@ -143,8 +143,11 @@ class Model {
 				: [...world.queue, t];
 			const {becomes} = this.atItsTurn(t, queue);
 			if (becomes !== 'runs') {
-				if (again && !sync) return 'ok'; // it still waits
-				return becomes === 'waits' ? 'nonce too high' : becomes;
+				if (becomes === 'waits')
+					return again && !sync ? 'ok' : 'nonce too high';
+				// it will not run, and its sender is told: it does not wait any more
+				if (again) world.queue = world.queue.filter((q) => q !== first);
+				return becomes;
 			}
 			if (first && !again && this.underpriced(t, first))
 				return 'replacement transaction underpriced';
@@ -185,8 +188,14 @@ class Model {
 	}
 	setAutomine(on: boolean) {
 		this.automine = on;
-		if (on && this.world.queue.some((t) => this.canRun(t) === undefined))
-			this.mine();
+		if (!on) return;
+		const {queue} = this.world;
+		if (queue.some((t) => this.canRun(t) === undefined)) this.mine();
+		// no block, but what a block would drop is dropped
+		else
+			this.world.queue = queue.filter(
+				(t) => this.canRun(t) === 'nonce too high',
+			);
 	}
 }
 

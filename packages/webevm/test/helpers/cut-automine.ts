@@ -230,6 +230,61 @@ async function check(
 		await node.dispose();
 	}
 
+	// ---- nobody is left waiting without a word ----
+	{
+		const node = await make();
+		const ask = askOf(node);
+		const waits = async (hash: string) =>
+			(await ask('eth_getTransactionByHash', hash)) !== null;
+		const refusal = (sent: Promise<unknown>) =>
+			sent.then(
+				() => 'no error',
+				(e: any) => `${e.code} ${e.message}`,
+			);
+		await ask('evm_setAutomine', false);
+		const early = await signed(A, 1);
+		const earlyHash = await ask('eth_sendRawTransaction', early);
+		const words: unknown[] = [];
+		for (const on of [false, true]) {
+			await ask('evm_setAutomine', on);
+			// waited for: it says that it still waits, and not to sign it with another nonce
+			words.push(
+				await refusal(ask('eth_sendRawTransactionSync', early)),
+				(await ask('eth_sendRawTransaction', early)) === earlyHash,
+				await waits(earlyHash),
+			);
+		}
+		// what a block would drop is dropped when automine comes on, with no block
+		await ask('evm_setAutomine', false);
+		const spent = await ask('eth_sendRawTransaction', await signed(B, 0));
+		await ask('evm_setNonce', B.address, '0x5');
+		const head = await ask('eth_blockNumber');
+		const warned: string[] = [];
+		const {warn} = console;
+		console.warn = (text: unknown) => warned.push(String(text));
+		await ask('evm_setAutomine', true);
+		console.warn = warn;
+		out.words = {
+			words,
+			dropped: [
+				warned.length,
+				warned[0]?.startsWith(
+					`webevm: the queued transaction ${spent} cannot be mined and is dropped: nonce too low`,
+				),
+				await waits(spent),
+				await waits(earlyHash),
+				(await ask('eth_blockNumber')) === head,
+			],
+		};
+		// one that can never run now, sent again: its sender hears why, and it is gone
+		await ask('evm_setNonce', A.address, '0x2');
+		out.words.again = [
+			(await refusal(ask('eth_sendRawTransaction', early))).slice(0, 20),
+			await waits(earlyHash),
+		];
+		await node.dispose();
+	}
+
 	// ---- beside a timer, which goes on either way ----
 	{
 		const node = await make({
