@@ -14,12 +14,8 @@ export function random(seed: number) {
 	};
 }
 
-/**
- * Without 0x0a: on webevm's default engine a contract that calls it breaks the node, which
- * was never given the setup that precompile needs.
- */
 const PRECOMPILES = [
-	1, 2, 3, 4, 5, 6, 7, 8, 9, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x100,
+	1, 2, 3, 4, 5, 6, 7, 8, 9, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x100,
 ];
 
 const byte = (n: number) => n.toString(16).padStart(2, '0');

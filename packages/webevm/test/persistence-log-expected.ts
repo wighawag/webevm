@@ -241,18 +241,19 @@ function assertMore(m: Record<string, any>) {
 	// The default consumer configuration, reloaded after every step.
 	expect(m.bareOptions).toEqual({steps: 18, diffs: []});
 
-	// Each failure that leaves a change no record describes compacts instead.
+	// Each failure that leaves a change no record describes compacts instead. (A cheat
+	// leaves none: ADR 0025.)
 	const f = m.failurePaths;
 	expect(f.batch.error).toMatch(/nonce too high/);
 	// (the parser's own words differ by browser)
 	expect(f.setAccountHalf.error).not.toBe('DID NOT FAIL');
-	expect(f.setAccountHalf.balance).toBe('0x55');
+	expect(f.setAccountHalf.balance).toBe('0x0'); // written whole or not at all
 	expect(f.loadStatePart.error).not.toBe('DID NOT FAIL');
 	// On a store still owed its base dump, a block or a cheat writes it first
-	// ('compact 0'), and the failure then compacts over it; a `loadState`
+	// ('compact 0'), and a failure that left something then compacts over it; a `loadState`
 	// writes one base dump. Never an append.
 	expect(f.batch.calls).toEqual(['compact 0', 'compact 0']);
-	expect(f.setAccountHalf.calls).toEqual(['compact 0', 'compact 0']);
+	expect(f.setAccountHalf.calls).toEqual(['compact 0']);
 	expect(f.loadStatePart.calls).toEqual(['compact 0']);
 	for (const name of ['batch', 'setAccountHalf', 'loadStatePart'])
 		expect({name, diff: f[name].diff}).toEqual({name, diff: undefined});

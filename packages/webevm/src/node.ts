@@ -37,6 +37,8 @@
  * `docs/adr/0012-one-request-at-a-time-the-node-serialises-its-whole-public-surface.md`.
  */
 import {createVM, type VM} from '@ethereumjs/vm';
+import {EngineFailure} from './engine-failure.js';
+import {pointEvaluation} from './kzg.js';
 import {DerivedStateTrie} from './derived-trie.js';
 import {
 	OverlayStorageStateManager,
@@ -1014,8 +1016,13 @@ export async function createNodeWithInternals(
 	 * suspended: every level it opens is reverted, so recording there is wasted
 	 * work. A cost rule; see `withChangeSetsSuspended` in ./state-manager.ts.
 	 */
-	function pureRead<T>(read: () => Promise<T>): Promise<T> {
-		return changeSets ? changeSets.withChangeSetsSuspended(read) : read();
+	async function pureRead<T>(read: () => Promise<T>): Promise<T> {
+		const depth = sm.depth;
+		try {
+			return await sm.withChangeSetsSuspended(read);
+		} finally {
+			sm.revertTo(depth);
+		}
 	}
 
 	/**
@@ -1302,6 +1309,7 @@ export async function createNodeWithInternals(
 		common,
 		stateManager: sm,
 		blockchain: mockBlockchain,
+		evmOpts: {customPrecompiles: [pointEvaluation(common)]},
 	});
 
 	// THE ENGINE: what `eth_call` / `eth_estimateGas` / `eth_fillTransaction` read
@@ -1782,23 +1790,68 @@ export async function createNodeWithInternals(
 		};
 	}
 
-	/** Hand a transaction the node has admitted to the engine. */
+	/**
+	 * Something broke that says nothing about the request: the engine threw
+	 * ({@link EngineFailure}), or a read of the state did. Not a revert, and said so: a
+	 * contract that reverts is an answer, and this is none.
+	 */
+	class Broken extends RpcError {
+		constructor(what: string, error: unknown, on = engine.id) {
+			const message = String((error as Error)?.message ?? error).replace(
+				/\.$/,
+				'',
+			);
+			super(
+				-32000,
+				`the engine (${on}) failed on ${what}: ${message}. This is not a revert, and nothing it wrote was kept.`,
+			);
+			this.cause = error;
+		}
+	}
+
+	/**
+	 * Hand a transaction the node has admitted to the engine. IT RUNS WHOLE OR NOT AT ALL
+	 * (ADR 0025): when the engine throws, what it wrote is undone and what it left open is
+	 * closed. In a block that costs a record of the changes; above a checkpoint, which only
+	 * a read does, a level of its own.
+	 */
 	async function transact(
 		submitted: SubmittedTx,
 		block: Block,
 		recordCallsTo?: Address,
 	): Promise<TransactionResult> {
 		const {tx, sender} = submitted;
-		const fromContract = (await sm.getAccount(sender))?.isContract();
-		return engine.transact({
-			tx,
-			sender,
-			block,
-			...(recordCallsTo === undefined ? {} : {recordCallsTo}),
-			...(fromContract && isImpersonated(submitted)
-				? {allowContractSender: true}
-				: {}),
-		});
+		const {depth} = sm;
+		const undo = depth === 1 ? sm.openUndo() : undefined;
+		let isRefusal = false;
+		try {
+			if (!undo) await sm.checkpoint();
+			const fromContract = (await sm.getAccount(sender))?.isContract();
+			const running = sm.depth;
+			let result: TransactionResult;
+			try {
+				result = await engine.transact({
+					tx,
+					sender,
+					block,
+					...(recordCallsTo === undefined ? {} : {recordCallsTo}),
+					...(fromContract && isImpersonated(submitted)
+						? {allowContractSender: true}
+						: {}),
+				});
+			} catch (e) {
+				// An engine throws to refuse a transaction too, before it runs it.
+				isRefusal = !(e instanceof EngineFailure) && sm.depth === running;
+				throw e;
+			}
+			if (undo) undo.keep();
+			else await sm.commit();
+			return result;
+		} catch (e) {
+			if (undo) undo.undo();
+			else sm.revertTo(depth);
+			throw isRefusal ? e : new Broken(`transaction ${txHashOf(tx)}`, e);
+		}
 	}
 
 	/** When the interval timer fires next, in milliseconds. */
@@ -1868,14 +1921,22 @@ export async function createNodeWithInternals(
 	 *
 	 * A transaction that cannot run fails the whole block, and the caller hears why.
 	 * With `asQueue` there is no such caller: it is left out, and waits when an
-	 * earlier nonce of its sender may still come.
+	 * earlier nonce of its sender may still come. When the ENGINE fails, the block is taken
+	 * back whole, and `fromQueue` puts the others back in the queue (ADR 0025).
 	 */
 	async function executeAndMine(
 		submitted: SubmittedTx[],
 		{
 			replay,
 			asQueue = false,
-		}: {replay?: PersistedBlockRecord; asQueue?: boolean} = {},
+			fromQueue = false,
+			replaces,
+		}: {
+			replay?: PersistedBlockRecord;
+			asQueue?: boolean;
+			fromQueue?: boolean;
+			replaces?: {by: SubmittedTx; one: SubmittedTx};
+		} = {},
 	): Promise<{blockNumber: number; blockHash: string; txHashes: string[]}> {
 		// The store's base dump, if it is owed, goes first: it is the state this
 		// block is mined on, and its record follows it in the log.
@@ -1916,6 +1977,14 @@ export async function createNodeWithInternals(
 			changeSets!.replaceChangeSet(beforehand);
 		};
 
+		// UNTIL THE BLOCK IS WHOLE, IT CAN BE TAKEN BACK: the state, and what is indexed as
+		// its transactions run. That is for an engine that failed (below).
+		const undo = sm.openUndo();
+		const replaced = new Map<
+			string,
+			[SerializedReceipt | undefined, SerializedTx | undefined]
+		>();
+
 		// Whether a transaction of this batch reached the engine, which may have
 		// committed state: a batch that fails after that leaves a change no record
 		// describes, and the persistence log must then compact (ADR 0019).
@@ -1924,9 +1993,11 @@ export async function createNodeWithInternals(
 		let committed: SubmittedTx | undefined;
 		/** The transactions the block has. */
 		const txs: SubmittedTx[] = [];
+		/** The one that runs, when not `asQueue`. */
+		let current: SubmittedTx | undefined;
 		try {
-			const execute = async (current: SubmittedTx) => {
-				const {tx, raw, sender} = current;
+			const execute = async (one: SubmittedTx) => {
+				const {tx, raw, sender} = one;
 				// THE MINING PATH GOES THROUGH THE ENGINE. What comes back is the neutral
 				// `TransactionResult` — everything a receipt needs from an EVM and nothing
 				// else — so every line below is the NODE's own half: the block it landed in,
@@ -1943,10 +2014,15 @@ export async function createNodeWithInternals(
 				// installed one happens to speak. Nothing has been committed for this
 				// transaction when it throws: no receipt is built, no log is recorded, and
 				// the block below is never stored.
-				if (!asQueue) await refuseIfSenderCannotSend(current);
+				if (!asQueue)
+					await refuseIfSenderCannotSend(one).catch((e: unknown) => {
+						throw e instanceof RpcError
+							? e
+							: new Broken(`transaction ${txHashOf(tx)}`, e);
+					});
 				executed = true;
-				const res = await transact(current, block, consoleAddress);
-				committed = current;
+				const res = await transact(one, block, consoleAddress);
+				committed = one;
 				cumulativeGasUsed += res.gasUsed;
 				const h = txHashOf(tx);
 				if (consoleAddress !== undefined)
@@ -1989,36 +2065,83 @@ export async function createNodeWithInternals(
 					logs: rcptLogs,
 					logsBloom: hex(res.logsBloom),
 				};
+				if (!replaced.has(h))
+					replaced.set(h, [receipts.get(h), transactions.get(h)]);
 				receipts.set(h, receipt);
 
 				const stx: SerializedTx = {
-					...describe(current),
+					...describe(one),
 					blockNumber,
 					blockHash,
 					transactionIndex: txIndex,
 				};
 				transactions.set(h, stx);
 				txHashes.push(h);
-				txs.push(current);
+				txs.push(one);
 				txIndex++;
 			};
 			if (asQueue)
 				pending.unshift(
 					...(await runQueued(submitted, execute, (one, error) => {
+						refusals.set(one, error);
 						// Its writes are in the state already: the block cannot go on without it.
 						if (committed === one) throw error;
-						refusals.set(one, error);
 						console.warn(
 							`webevm: the queued transaction ${txHashOf(one.tx)} cannot be mined and is dropped: ${(error as Error).message}`,
 						);
 					})),
 				);
-			else for (const one of submitted) await execute(one);
+			else for (current of submitted) await execute(current);
 		} catch (e) {
-			if (executed && !replay) compactionNeeded = true;
+			// A queue leaves out what is refused, so what comes from one is never a refusal.
+			// Nor is what comes after the engine ran it, when its answer is not usable.
+			const isOver = current !== undefined && committed === current;
+			if (e instanceof Broken || asQueue || isOver) {
+				undo.undo();
+				for (const [h, [receipt, tx]] of replaced) {
+					if (receipt) receipts.set(h, receipt);
+					else receipts.delete(h);
+					if (tx) transactions.set(h, tx);
+					else transactions.delete(h);
+				}
+				if (fromQueue) {
+					// This one is not tried again: it would fail every block it is in. If it had
+					// taken the place of one that waited, that one has it back.
+					const back = replaces?.by === current ? replaces?.one : undefined;
+					// Without that, those of its sender that come after it go too: their nonce now
+					// never comes, so they would be refused, and the block with them. (A queue on a
+					// timer lets them wait.)
+					const isOut = (one: SubmittedTx) =>
+						one === current ||
+						refusals.has(one) ||
+						(current !== undefined &&
+							!back &&
+							one.sender.equals(current.sender) &&
+							one.tx.nonce > current.tx.nonce);
+					const others = submitted.filter((one) => !isOut(one));
+					const after = submitted.length - others.length - 1;
+					pending.unshift(
+						...submitted
+							.map((one) => (one === current && back ? back : one))
+							.filter((one) => !isOut(one)),
+					);
+					if (current !== undefined)
+						(e as Error).message +=
+							(back
+								? ' The transaction is dropped, and the one it replaced waits again.'
+								: ` The transaction is dropped${after > 0 ? `, with the ${after} that its sender sent after it` : ''}, and its nonce can be used again.`) +
+							(others.length > 0 ? ' The others wait for the next block.' : '');
+				}
+			} else {
+				undo.keep();
+				if (executed && !replay) compactionNeeded = true;
+			}
 			putBack();
-			throw e;
+			throw asQueue && !(e instanceof RpcError)
+				? new Broken('this block', e)
+				: e;
 		}
+		undo.keep();
 		putBack();
 
 		allLogs.push(...blockLogs);
@@ -2132,9 +2255,13 @@ export async function createNodeWithInternals(
 	 * so one that cannot run must not cost the others their block. Under manual mining
 	 * the caller of `mine()` queued them, and hears of the first that cannot run.
 	 */
-	async function mineBlock() {
+	async function mineBlock(replaces?: {by: SubmittedTx; one: SubmittedTx}) {
 		const batch = pending.splice(0, pending.length);
-		return executeAndMine(batch, {asQueue: miningConfig.type === 'interval'});
+		return executeAndMine(batch, {
+			asQueue: miningConfig.type === 'interval',
+			fromQueue: true,
+			replaces,
+		});
 	}
 
 	/**
@@ -2163,6 +2290,7 @@ export async function createNodeWithInternals(
 	): Promise<T> {
 		const block = nextBlock();
 		let couldRun: boolean | undefined;
+		const {depth} = sm;
 		await sm.checkpoint();
 		try {
 			await runQueued(
@@ -2181,7 +2309,7 @@ export async function createNodeWithInternals(
 			);
 			return await read(block, couldRun);
 		} finally {
-			await sm.revert();
+			sm.revertTo(depth);
 		}
 	}
 
@@ -2707,7 +2835,22 @@ export async function createNodeWithInternals(
 			pending.splice(0, pending.length, ...queued);
 			if (sync) {
 				refusals.delete(submitted); // from a block an `evm_revert` took back
-				await mineBlock();
+				try {
+					await mineBlock(
+						first === undefined || again
+							? undefined
+							: {by: submitted, one: first},
+					);
+				} catch (e) {
+					// Another one failed the block, and those that wait are back in the queue.
+					// This call did not send its own: what waited before it still waits.
+					const waits = pending.indexOf(submitted);
+					if (waits !== -1)
+						pending.splice(waits, 1, ...(first === undefined ? [] : [first]));
+					else if (first !== undefined && !again && refusals.has(submitted))
+						pending.unshift(first);
+					throw e;
+				}
 				// Interval mining leaves out what cannot run, and this caller hears why.
 				if (refusals.has(submitted)) {
 					// The one it replaced was accepted: it is for the next block to judge.
@@ -3465,12 +3608,13 @@ export async function createNodeWithInternals(
 		read: () => Promise<T>,
 	): Promise<T> {
 		if (entries.length === 0) return read();
+		const {depth} = sm;
 		await sm.checkpoint();
 		try {
 			for (const e of entries) await applyStateEntry(e);
 			return await read();
 		} finally {
-			await sm.revert();
+			sm.revertTo(depth);
 		}
 	}
 
@@ -3599,9 +3743,14 @@ export async function createNodeWithInternals(
 		const intrinsic = intrinsicGasOf(data, to === undefined, common);
 		refuseReadBelowTheFloor(gasLimit + intrinsic, data);
 		const request = {from, to, data, value, gasLimit, block};
-		const result = await engine.call(
-			recordCallsTo === undefined ? request : {...request, recordCallsTo},
-		);
+		let result: ReadCallResult;
+		try {
+			result = await engine.call(
+				recordCallsTo === undefined ? request : {...request, recordCallsTo},
+			);
+		} catch (e) {
+			throw e instanceof RpcError ? e : new Broken('this call', e);
+		}
 		if (!explained || result.error === undefined || !failureTracer)
 			return result;
 		// RUN AGAIN, HERE: the state is still the one the read saw (a past block's, the
@@ -3685,6 +3834,7 @@ export async function createNodeWithInternals(
 				);
 			return v === '0x' ? 0n : BigInt(v);
 		};
+		const {depth} = sm;
 		await sm.checkpoint();
 		try {
 			for (const entry of list) {
@@ -3746,7 +3896,7 @@ export async function createNodeWithInternals(
 			}
 			return await read();
 		} finally {
-			await sm.revert();
+			sm.revertTo(depth);
 		}
 	}
 
@@ -4157,11 +4307,9 @@ export async function createNodeWithInternals(
 	const undone = <T>(trace: () => Promise<T>) =>
 		pureRead(async () => {
 			await sm.checkpoint();
-			try {
-				return await trace();
-			} finally {
-				await sm.revert();
-			}
+			return trace();
+		}).catch((e: unknown) => {
+			throw e instanceof RpcError ? e : new Broken('this trace', e, 'evm2');
 		});
 
 	/**
@@ -5792,7 +5940,19 @@ export async function createNodeWithInternals(
 	}
 
 	// wrap request so state-changing methods persist after mining
-	const baseRequest = request;
+	/** {@link request}, where a state cheat is written whole or not at all. */
+	async function baseRequest(args: RequestArguments): Promise<unknown> {
+		if (!LOGGED_CHEATS.has(args.method)) return request(args);
+		const undo = sm.openUndo();
+		try {
+			const out = await request(args);
+			undo.keep();
+			return out;
+		} catch (e) {
+			undo.undo();
+			throw e;
+		}
+	}
 	async function persistingRequest(args: RequestArguments): Promise<unknown> {
 		if (logAdapter !== undefined) return logged(() => loggingRequest(args));
 		const out = await baseRequest(args);
@@ -5841,15 +6001,7 @@ export async function createNodeWithInternals(
 			// has had the base dump written for nothing, which is harmless.
 			await payOwedBase();
 		}
-		let out: unknown;
-		try {
-			out = await baseRequest(args);
-		} catch (e) {
-			// Every state cheat validates before it writes, except `evm_setAccount`,
-			// which can fail on its code or storage after the account is written.
-			if (args.method === 'evm_setAccount') compactionNeeded = true;
-			throw e;
-		}
+		const out = await baseRequest(args);
 		if (cheat) {
 			pushRecord({
 				format: PERSISTED_LOG_FORMAT,

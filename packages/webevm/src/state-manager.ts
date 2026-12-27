@@ -539,6 +539,73 @@ export class OverlayStorageStateManager extends SimpleStateManager {
 		levels[0] = changes;
 	}
 
+	/** How many levels there are, the committed state included. */
+	get depth(): number {
+		return this.accountStack.length;
+	}
+
+	/**
+	 * Drop every level above `depth`, whoever opened it. For what may have ended in the
+	 * middle: an engine that threw leaves open the levels of the frames it was in, and one
+	 * `revert()` would drop the innermost only.
+	 */
+	revertTo(depth: number): void {
+		this.accountStack.length = Math.min(this.accountStack.length, depth);
+		this.codeStack.length = Math.min(this.codeStack.length, depth);
+		this.storageOverlays.length = Math.min(this.storageOverlays.length, depth);
+		if (this.changeLevels !== undefined)
+			this.changeLevels.length = Math.min(this.changeLevels.length, depth);
+	}
+
+	/**
+	 * FROM HERE ON, WHAT IS WRITTEN CAN BE UNDONE, with no checkpoint, which copies the
+	 * accounts: a change set already says what each write replaced. One is recorded apart,
+	 * whether recording is on or not, and `keep` adds it to the open record, if there is one.
+	 * They nest. Exactly one of the two is to be called, and only with no checkpoint open at
+	 * the start.
+	 */
+	openUndo(): {keep(): void; undo(): void} {
+		if (this.accountStack.length !== 1)
+			throw new Error(
+				'webevm: an undo record was opened with a checkpoint open.',
+			);
+		const outer = this.changeLevels;
+		const record = emptyChangeSet();
+		this.changeLevels = [record];
+		return {
+			keep: () => {
+				if (outer !== undefined)
+					mergeChangeSetOlderWins((outer[0] ??= emptyChangeSet()), record);
+				this.changeLevels = outer;
+			},
+			undo: () => {
+				this.revertTo(1);
+				this.changeLevels = outer;
+				this.putBack(record);
+			},
+		};
+	}
+
+	/** Write what `record` says was there into the committed state. */
+	private putBack(record: ChangeSet): void {
+		const restore = <K, V>(map: Map<K, V>, key: K, value: V | undefined) => {
+			if (value === undefined) map.delete(key);
+			else map.set(key, value);
+		};
+		const [accounts] = this.accountStack;
+		const [code] = this.codeStack;
+		for (const [key, value] of record.accounts)
+			restore(accounts, key as `0x${string}`, value);
+		for (const [key, value] of record.code)
+			restore(code, key as `0x${string}`, value);
+		const {written} = this.storageOverlays[0];
+		for (const [address, slots] of record.storage) {
+			const now = written.get(address) ?? new Map<PackedSlotKey, Uint8Array>();
+			for (const [slot, value] of slots) restore(now, slot, value);
+			restore(written, address, now.size > 0 ? now : undefined);
+		}
+	}
+
 	/**
 	 * EMPTY THE STATE: no account, no code, no storage. INTERNAL: the node's
 	 * `evm_revert` runs it before `loadState` replays the snapshot, because a load
