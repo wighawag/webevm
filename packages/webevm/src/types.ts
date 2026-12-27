@@ -631,6 +631,9 @@ export interface Engine {
 	 * `@ethereumjs/vm`'s `runTx` throws — so an engine reporting an invalid
 	 * transaction as a zero-gas result would have the node mine a block containing a
 	 * receipt for a transaction that never ran.
+	 *
+	 * An engine that throws in the MIDDLE of one is undone by the node, open checkpoints
+	 * and all, and the transaction is dropped (ADR 0025).
 	 */
 	transact(request: TransactionRequest): Promise<TransactionResult>;
 	/**

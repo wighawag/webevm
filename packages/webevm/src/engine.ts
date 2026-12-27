@@ -23,9 +23,16 @@
  */
 import {runTx, type VM} from '@ethereumjs/vm';
 import type {StateManagerInterface} from '@ethereumjs/common';
-import {equalsBytes, KECCAK256_NULL, type Address} from '@ethereumjs/util';
+import {
+	equalsBytes,
+	EthereumJSError,
+	KECCAK256_NULL,
+	type Address,
+} from '@ethereumjs/util';
 import type {Message} from '@ethereumjs/evm';
 import type {TypedTransaction} from '@ethereumjs/tx';
+import {EngineFailure} from './engine-failure.js';
+import type {OverlayStorageStateManager} from './state-manager.js';
 import type {
 	Engine,
 	EngineContext,
@@ -45,10 +52,18 @@ export const ETHEREUMJS_ENGINE_ID = '@ethereumjs/evm';
  */
 export function createEthereumjsEngine(deps: {
 	vm: VM;
-	stateManager: StateManagerInterface;
+	stateManager: OverlayStorageStateManager;
 }): Engine {
 	const {vm, stateManager} = deps;
 	const evm = vm.evm;
+	/** What an execution leaves in the EVM, and one that threw had no time to clean. */
+	const cleanUp = () => {
+		evm.journal?.cleanJournal?.();
+		stateManager.originalStorageCache?.clear?.();
+		(
+			evm as {transientStorage?: {clear?: () => void}}
+		).transientStorage?.clear?.();
+	};
 	return {
 		id: ETHEREUMJS_ENGINE_ID,
 		// This engine records calls through the EVM's own `beforeMessage` event;
@@ -72,6 +87,7 @@ export function createEthereumjsEngine(deps: {
 			// do NOT mutate account state.)
 			evm.journal?.cleanJournal?.();
 			stateManager.originalStorageCache?.clear?.();
+			const depth = stateManager.depth;
 			await stateManager.checkpoint();
 			try {
 				const {result: res, recordedCalls} = await recordCallsDuring(
@@ -112,7 +128,8 @@ export function createEthereumjsEngine(deps: {
 							}),
 				};
 			} finally {
-				await stateManager.revert();
+				// Not one level: an EVM that threw left those of its frames open.
+				stateManager.revertTo(depth);
 				// ...AND AFTER IT, for the transaction that follows. Two leftovers, both
 				// measured by `test/helpers/read-purity.ts`:
 				//  - the journal. `runTx` STARTS with `journal.cleanup()` (`@ethereumjs/vm`
@@ -130,8 +147,7 @@ export function createEthereumjsEngine(deps: {
 				// Either way a read changed what a later block does, and a chain replayed
 				// without its reads (ADR 0019) came out different. Cleaning here is the
 				// same reset as above, and touches no account.
-				evm.journal?.cleanJournal?.();
-				stateManager.originalStorageCache?.clear?.();
+				cleanUp();
 			}
 		},
 
@@ -183,13 +199,21 @@ export function createEthereumjsEngine(deps: {
 					block: request.block,
 					skipHardForkValidation: true,
 				});
+			const depth = stateManager.depth;
 			const {result: res, recordedCalls} = await recordCallsDuring(
 				evm,
 				request.recordCallsTo,
 				request.allowContractSender
 					? () => sentByContract(stateManager, request.sender, run)
 					: run,
-			);
+			).catch((e: unknown) => {
+				cleanUp();
+				// `runTx` REFUSES a transaction before it runs any of it, with an error of its
+				// own kind and every level closed. Anything else is a failure.
+				const refused = e instanceof EthereumJSError;
+				if (refused && stateManager.depth === depth) throw e;
+				throw new EngineFailure(e);
+			});
 			return {
 				...(recordedCalls === undefined ? {} : {recordedCalls}),
 				status: (res.receipt as any).status === 0 ? 0 : 1,
