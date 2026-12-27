@@ -130,6 +130,24 @@ for (const engine of ['default', 'revm', 'evm2'])
 			});
 		}
 
+		// ---- a bad request is no failure ----
+		const negative = '-32602 value field cannot be negative, received -1';
+		expect(t.badRequests).toEqual({
+			'eth_call -1': negative,
+			'eth_call "-1"': negative,
+			'eth_estimateGas -1': negative,
+			'eth_estimateGas "-1"': negative,
+			'debug_traceCall a BigInt': '-32602 invalid call: value is 5n.',
+			'debug_traceCall an entry that is null':
+				'-32602 invalid call: accessList address is undefined.',
+			'debug_traceCall keys that are no list':
+				'-32602 invalid call: accessList storageKeys is "x".',
+			'debug_traceCall an authorization that is null':
+				'-32602 invalid call: authorization address is undefined.',
+			'debug_traceCall no list':
+				'-32602 invalid call: authorizationList is "x".',
+		});
+
 		// ---- chains that 0.18 hurt ----
 		const opened = (block: number, nonce: number, to: number) => [
 			'opened at block, nonce',
