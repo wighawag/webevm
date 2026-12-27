@@ -151,6 +151,9 @@ const PARAMS: Record<string, Params> = {
 	eth_getLogs: fixed([{fromBlock: '0x0'}]),
 	eth_subscribe: fixed(['newHeads']),
 	eth_unsubscribe: fixed(['0x1']),
+	// refused: this node has no `debugTrace` (./debug-trace-safety.ts has one)
+	debug_traceTransaction: fixed(['0x' + '00'.repeat(32)]),
+	debug_traceCall: fixed([{to: ADDR}, 'latest']),
 	// refused (execution-only)
 	eth_accounts: fixed([]),
 	eth_sendTransaction: fixed([{from: account.address, to: ADDR}]),

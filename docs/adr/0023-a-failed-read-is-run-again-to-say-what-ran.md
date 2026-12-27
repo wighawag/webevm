@@ -32,6 +32,8 @@ ADR 0018 rejected a general tracer on the engine seam and said that one, if ever
 
 ## Mined transactions
 
+*(2026-12-27: `debug_traceTransaction` (ADR 0024) runs one as it ran, which this can only approximate: the block before has neither the transactions mined before it in its block, nor a cheat made since.)*
+
 One that failed is explained by replaying it with `eth_call` on the block before, which then carries a trace. Two figures make that safe:
 
 - `trace.gasUsed` is what the transaction would have been charged. When it is not the `gasUsed` of the receipt, the replay may not have run as the transaction did, and must not be used to explain it. This errs on the safe side: a faithful replay can differ too, for a transaction whose access list names a slot it uses, or a failed EIP-7702 one, which keeps its refund.
@@ -40,4 +42,4 @@ One that failed is explained by replaying it with `eth_call` on the block before
 ## Consequences
 
 - A read that succeeds costs nothing. One that fails costs a second, slower run: a few hundredths of a millisecond more for an ordinary call, and 65 ms for one that burns 16.7 million gas in a tight loop.
-- `debug_traceCall` is not offered. The frames hold most of what geth's `callTracer` returns (not the logs, nor what a SELFDESTRUCT sent), so it could be built on them.
+- `debug_traceCall` is not offered by this. The frames hold most of what geth's `callTracer` returns (not the logs, nor what a SELFDESTRUCT sent), so it could be built on them.

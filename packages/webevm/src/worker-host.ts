@@ -139,6 +139,16 @@ export interface WorkerHostOptions {
 	 * message.
 	 */
 	createConsoleLog?: ConsoleLogSupplier;
+	/**
+	 * `debug_traceTransaction` and `debug_traceCall`, as {@link NodeOptions.debugTrace},
+	 * which cannot be cloned into the Worker:
+	 *
+	 *   exposeNode({
+	 *     debugTrace: () =>
+	 *       import('webevm/debug-trace').then(({debugTracer}) => debugTracer({wasm})),
+	 *   });
+	 */
+	debugTrace?: NodeOptions['debugTrace'];
 }
 
 /**
@@ -224,7 +234,12 @@ function nodeProxy(node: SlimNode): SlimNode {
  * of your own; this is the same object `worker-entry` exposes.
  */
 export function createNodeWorkerApi(hostOptions: WorkerHostOptions = {}) {
-	const {createEngine, createNode: nodeFactory, createConsoleLog} = hostOptions;
+	const {
+		createEngine,
+		createNode: nodeFactory,
+		createConsoleLog,
+		debugTrace,
+	} = hostOptions;
 	// THE REFUSAL IS A VALUE. Passing the ENGINE (or the promise of one) where its
 	// FACTORY belongs is the one plausible mistake at this seam, and it is refused
 	// with a real message rather than left to become a `TypeError` from inside
@@ -261,6 +276,7 @@ export function createNodeWorkerApi(hostOptions: WorkerHostOptions = {}) {
 			const nodeOptions: NodeOptions = {...options};
 			if (createConsoleLog) nodeOptions.consoleLog = createConsoleLog();
 			if (createEngine) nodeOptions.engine = await createEngine();
+			if (debugTrace) nodeOptions.debugTrace = debugTrace;
 			const node = await (nodeFactory ?? createNode)(nodeOptions);
 			const hosted: WorkerHostedNode = {
 				...nodeProxy(node),

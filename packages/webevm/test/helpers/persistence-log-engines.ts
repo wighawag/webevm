@@ -44,6 +44,12 @@ const rpcPart = (f: Record<string, unknown>) => ({
 	history: f.history,
 });
 
+/** A block replayed on another engine does not say which one mined it, so no trace of it is given. */
+const withoutEngine = (f: any) => {
+	const history = f.dump.history?.map(({engine: _, ...rest}: any) => rest);
+	return {...f, dump: {...f.dump, history}};
+};
+
 /** `inner`, reporting one more gas for every transaction it executes. */
 function skewed(inner: Engine): Engine {
 	return new Proxy(inner, {
@@ -82,7 +88,10 @@ export async function runPersistenceLogEngineChecks(makeRevm: EngineFactory) {
 		const out = {
 			writer: a.engine.id,
 			reader: b.engine.id,
-			diff: firstDifference(sorted(await fp(a)), sorted(await fp(b))),
+			diff: firstDifference(
+				withoutEngine(sorted(await fp(a))),
+				withoutEngine(sorted(await fp(b))),
+			),
 			// ...and what the RPC serves (blocks, receipts, transactions, logs) is
 			// byte for byte the same.
 			rpcDiff: firstDifference(rpcPart(await fp(a)), rpcPart(await fp(b))),

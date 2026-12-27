@@ -244,6 +244,33 @@ test('an impersonated contract sends', async () => {
 	expect(await client.getTransactionCount({address: contract})).toBe(2);
 });
 
+test('traces what was mined, and what an estimate fails with', async () => {
+	const {node, wallet, client, deploy, printed} = await start();
+	const to = await deploy(reverting);
+	const hash = await wallet.sendTransaction({to, gas: 100_000n});
+	const {gasUsed} = await client.waitForTransactionReceipt({hash});
+	const ask = (method: string, ...params: unknown[]) =>
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		client.request({method, params} as any) as Promise<any>;
+	const {gas, failed, returnValue, structLogs} = await ask(
+		'debug_traceTransaction',
+		hash,
+		{},
+	);
+	expect({gas, failed, returnValue}).toEqual({
+		gas: Number(gasUsed),
+		failed: true,
+		returnValue: '0xdeadbeef',
+	});
+	expect(structLogs.at(-1).op).toBe('REVERT');
+	const call = {from: node.accounts[0], to};
+	await expect(ask('eth_estimateGas', call)).rejects.toThrow(/reverted/);
+	expect(
+		await ask('debug_traceCall', call, 'pending', {tracer: 'callTracer'}),
+	).toMatchObject({error: 'execution reverted', output: '0xdeadbeef'});
+	expect(printed.join()).not.toContain('is not supported');
+});
+
 test('says what it is, and that it has no subscriptions', async () => {
 	const {client, printed, logged} = await start();
 	const ask = (method: string, params: unknown[] = []) =>
@@ -658,6 +685,7 @@ test('no reason is given when nothing tells whether the gas ran out', async () =
 	expect(printed[2]).not.toContain('gas used 258000 of');
 	expect(printed[2]).not.toContain('0xdeadbeef');
 	expect(printed[2]).not.toContain('probably out of gas');
+	expect(printed[2]).toContain('reverted, for a reason that was not found');
 });
 
 test('no reason is given that only comes from the second run having less gas', async () => {

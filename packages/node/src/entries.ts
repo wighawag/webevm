@@ -133,7 +133,7 @@ function revertLine(
 	reason: string | undefined,
 ): string {
 	if (revertData === undefined)
-		return 'reverted, but not when run again: it depended on state that changed, or on its gas';
+		return 'reverted, for a reason that was not found: run again, it did not end the same way';
 	if (revertData !== '0x')
 		return `reverted with ${decoder?.revert(revertData, to) ?? revertData}`;
 	if (reason) return `reverted with no data: ${reason}`;

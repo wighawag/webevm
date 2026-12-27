@@ -69,8 +69,8 @@ importers:
         specifier: ^0.28.0
         version: 0.28.0
       evm2-wasm:
-        specifier: ^0.2.0
-        version: 0.2.0
+        specifier: ^0.3.0
+        version: 0.3.0
       playwright-browser-harness:
         specifier: ^0.3.0
         version: 0.3.0(@playwright/test@1.60.0)(buffer@6.0.3)(esbuild@0.28.0)
@@ -78,8 +78,8 @@ importers:
         specifier: ^3.8.0
         version: 3.8.3
       revm-wasm:
-        specifier: ^0.8.0
-        version: 0.8.0
+        specifier: ^0.8.1
+        version: 0.8.1
       tevm:
         specifier: 1.0.0-next.149
         version: 1.0.0-next.149(@tevm/ts-plugin@1.0.0-rc.151(typescript@5.9.3)(viem@2.45.0(typescript@5.9.3)(zod@4.4.3))(zod@4.4.3))(@types/node@25.9.1)(terser@5.51.4)(tsx@4.22.4)(typescript@5.9.3)(viem@2.45.0(typescript@5.9.3)(zod@4.4.3))(vite@7.3.5(@types/node@25.9.1)(terser@5.51.4)(tsx@4.22.4))(webpack@5.107.2(esbuild@0.28.0))(zod@4.4.3)
@@ -160,8 +160,8 @@ importers:
         specifier: workspace:^
         version: link:../devnode
       evm2-wasm:
-        specifier: ^0.2.0
-        version: 0.2.0
+        specifier: ^0.3.0
+        version: 0.3.0
       webevm:
         specifier: workspace:^
         version: link:../webevm
@@ -221,11 +221,11 @@ importers:
         specifier: ^2.2.0
         version: 2.2.0
       evm-wasm-loader:
-        specifier: ^0.2.0
-        version: 0.2.0
+        specifier: ^0.3.0
+        version: 0.3.0
       revm-wasm:
-        specifier: ^0.8.0
-        version: 0.8.0
+        specifier: ^0.8.1
+        version: 0.8.1
     devDependencies:
       '@playwright/test':
         specifier: ^1.60.0
@@ -246,8 +246,8 @@ importers:
         specifier: ^0.28.0
         version: 0.28.0
       evm2-wasm:
-        specifier: ^0.2.0
-        version: 0.2.0
+        specifier: ^0.3.0
+        version: 0.3.0
       playwright-browser-harness:
         specifier: ^0.3.0
         version: 0.3.0(@playwright/test@1.60.0)(buffer@6.0.3)(esbuild@0.28.0)
@@ -2220,11 +2220,11 @@ packages:
     resolution: {integrity: sha512-mQw+2fkQbALzQ7V0MY0IqdnXNOeTtP4r0lN9z7AAawCXgqea7bDii20AYrIBrFd/Hx0M2Ocz6S111CaFkUcb0Q==}
     engines: {node: '>=0.8.x'}
 
-  evm-wasm-loader@0.2.0:
-    resolution: {integrity: sha512-wroFtyOZiPaMwWr1LsaqiXrz4bvzSH6OcH+Pm9aVNUL6EHDknxDOKbYJNzNBw+BvbHN7MYxo1wX+MC6qWhjzQA==}
+  evm-wasm-loader@0.3.0:
+    resolution: {integrity: sha512-OHizFZk8MeWmivjY0djhzhZHt5IWYLCjV4H+HRVR4geOtUIerbGyK/1jSeoRH39qqcmM563hIyiw1bc1YMWsyA==}
 
-  evm2-wasm@0.2.0:
-    resolution: {integrity: sha512-eI3vNeNvMf0u+z1WKYtt4Zsj6/ApvC2jf2dFFd9gG/PcH/N8wApOCGBfY2+Vr8hlsVYh1gnWHenyFKGhpiUh1A==}
+  evm2-wasm@0.3.0:
+    resolution: {integrity: sha512-JofW9vz72ehdp9ecYy5bm7CeJGt2V3s/TABpvT+ybhKOhekg+9dz10imfvPbdt1n34xrKzKbVCz1xh8cHWRsvA==}
 
   execa@9.6.1:
     resolution: {integrity: sha512-9Be3ZoN4LmYR90tUoVu2te2BsbzHfhJyfEiAVfz7N5/zv+jduIfLrV2xdQXOHbaD6KgpGdO9PRPM1Y4Q9QkPkA==}
@@ -3118,8 +3118,8 @@ packages:
     resolution: {integrity: sha512-g6QUff04oZpHs0eG5p83rFLhHeV00ug/Yf9nZM6fLeUrPguBTkTQOdpAWWspMh55TZfVQDPaN3NQJfbVRAxdIw==}
     engines: {iojs: '>=1.0.0', node: '>=0.10.0'}
 
-  revm-wasm@0.8.0:
-    resolution: {integrity: sha512-nlrSxmJ3v4mbBB8Nzn/guQI6ZMVAIoODybga/NGn6Fcs8CkSOKbgm0JuX2VhwpvMw6NbVlpR1SzGTz6c793CNg==}
+  revm-wasm@0.8.1:
+    resolution: {integrity: sha512-m1J2ZQTYvI51/ZHJ+h6/clraUs1XHceuV2CbMgZeAx/b4wtexs5EzC4xZP8xduk+l8dO6fSzW5NJaHw9sGi1fg==}
 
   rollup@4.61.0:
     resolution: {integrity: sha512-T9mWdbWfQtp0B5lv/HX+wrhYsmXRlcWnXXmJbXqKJhlRaoS6KMhq0gpyzW4UJfclcxrEdLnTgjT2NjruLONu0g==}
@@ -7158,11 +7158,11 @@ snapshots:
 
   events@3.3.0: {}
 
-  evm-wasm-loader@0.2.0: {}
+  evm-wasm-loader@0.3.0: {}
 
-  evm2-wasm@0.2.0:
+  evm2-wasm@0.3.0:
     dependencies:
-      evm-wasm-loader: 0.2.0
+      evm-wasm-loader: 0.3.0
 
   execa@9.6.1:
     dependencies:
@@ -8040,9 +8040,9 @@ snapshots:
 
   reusify@1.1.0: {}
 
-  revm-wasm@0.8.0:
+  revm-wasm@0.8.1:
     dependencies:
-      evm-wasm-loader: 0.2.0
+      evm-wasm-loader: 0.3.0
 
   rollup@4.61.0:
     dependencies:

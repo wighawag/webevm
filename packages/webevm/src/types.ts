@@ -18,8 +18,9 @@ import type {Common} from '@ethereumjs/common';
 // these types live in the `webevm/console-log` subpath, which the core graph
 // never imports at runtime (ADR 0018).
 import type {ConsoleLog, ConsoleLogEntry} from './console-log.js';
-// And as well: `webevm/trace-failures` (ADR 0023).
+// And as well: `webevm/trace-failures` (ADR 0023) and `webevm/debug-trace` (ADR 0024).
 import type {FailureTrace, FailureTracer} from './trace-failures.js';
+import type {DebugTracer} from './debug-trace.js';
 
 /** Minimal EIP-1193 request args. */
 export interface RequestArguments {
@@ -1024,6 +1025,22 @@ export interface NodeOptions {
 	 * See `docs/adr/0023-a-failed-read-is-run-again-to-say-what-ran.md`.
 	 */
 	traceFailures?: FailureTracer;
+	/**
+	 * `debug_traceTransaction` AND `debug_traceCall`, OPT-IN: a function that gives
+	 * the tracer, called at the first trace, so that neither it nor `evm2.wasm` is
+	 * loaded before:
+	 *
+	 * ```ts
+	 * debugTrace: () =>
+	 * 	import('webevm/debug-trace').then(({debugTracer}) => debugTracer({wasm: wasmUrl})),
+	 * ```
+	 *
+	 * It works on every engine, this node's own is not used: a trace runs on evm2.
+	 * `debug_traceTransaction` also needs {@link stateHistory}, which holds the state
+	 * a transaction ran on. Without the option both methods are `-32601`.
+	 * See `docs/adr/0024-a-trace-runs-on-evm2-and-must-end-as-the-receipt.md`.
+	 */
+	debugTrace?: () => DebugTracer | Promise<DebugTracer>;
 }
 
 /** See {@link NodeOptions.stateHistory}. */
@@ -1226,6 +1243,23 @@ export interface SerializedHistoryBlock {
 	 * applying those slots, dropping the ones written since.
 	 */
 	storageCleared: string[];
+	/**
+	 * The same for the block's TRANSACTIONS alone, whose keys' values are the ones
+	 * before the first of them ran. It differs when something changed the state after
+	 * the block before, and before this one's transactions: an `evm_set*` cheat, most
+	 * often. `'same'` when nothing did. `debug_traceTransaction` runs them again from it.
+	 *
+	 * ABSENT in a dump of webevm 0.18 or before, which did not tell the two apart.
+	 */
+	transactions?:
+		| 'same'
+		| Omit<SerializedHistoryBlock, 'number' | 'transactions' | 'engine'>;
+	/**
+	 * The engine that mined the block ({@link Engine.id}), for a trace: they answer a few
+	 * things apart. ABSENT when a log replayed the block on another engine, or on a base dump
+	 * whose load gave an account its code back: what ran may then not be what was mined.
+	 */
+	engine?: string;
 }
 
 export interface SerializedBlock {

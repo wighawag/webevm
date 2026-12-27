@@ -292,6 +292,18 @@ export function mergeChangeSetOlderWins(
 		older.storageCleared.add(addressKey);
 }
 
+/** A copy that can be merged from, or into, and leave `changes` as it is. It shares the values. */
+export function copyChangeSet(changes: ChangeSet): ChangeSet {
+	return {
+		accounts: new Map(changes.accounts),
+		code: new Map(changes.code),
+		storage: new Map(
+			[...changes.storage].map(([address, slots]) => [address, new Map(slots)]),
+		),
+		storageCleared: new Set(changes.storageCleared),
+	};
+}
+
 /**
  * A copy of an `Account` that shares no mutable state with it: upstream's own
  * trick, which copies the instance's own fields onto a fresh object of the same prototype. The fields are

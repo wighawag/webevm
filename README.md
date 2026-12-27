@@ -227,6 +227,7 @@ method-not-found (`-32601`) — it never fakes a result.
 | `evm_mine` | `[]`, `[timestamp]` or `[{timestamp?, blocks?}]` (anvil's and ganache's forms): mine `blocks` (default 1) blocks now, the first with whatever is pending (an empty block under auto mining), the first stamped `timestamp` if given; returns `"0x0"`. The RPC form of `node.mine()` |
 | `anvil_mine` / `hardhat_mine` | `[blocks?, interval?]`, what viem's `mine()` sends: `blocks` (default 1; 0 mines none) blocks now; an `interval` moves the clock on that many seconds a block, 0 letting a block repeat its parent's timestamp, as on anvil (which takes `hardhat_mine` as an alias); returns `null` |
 | `anvil_setBlockTimestampInterval` / `anvil_removeBlockTimestampInterval` | `[seconds]`: every block is its parent's timestamp plus `seconds` (0 repeats it), the wall clock not consulted, so a chain's timestamps do not depend on how fast it ran; a next timestamp still wins for its block; returns `null`. Remove returns whether one was set. Anvil's names (no other dev node has these), which viem's `setBlockTimestampInterval` / `removeBlockTimestampInterval` send in anvil mode |
+| `debug_traceTransaction`, `debug_traceCall` | the steps, the calls or the touched state of a mined transaction or of a call, with the [`debugTrace`](#traces-debug_tracetransaction-debug_tracecall) option; without it `-32601` |
 | `evm_snapshot` / `evm_revert`, and the same as `anvil_snapshot` / `anvil_revert` | roll the whole chain back. `evm_snapshot` returns an id (a quantity: `"0x0"` first, as on anvil, never reissued; Hardhat starts at `"0x1"`); `evm_revert [id]` restores what a consumer can read as it was (state, blocks and their hashes, receipts, transactions, logs, `getStateRoot()`, the [`stateHistory`](#state-reads-at-past-blocks-statehistory) window) plus the transactions waiting to be mined, and returns `true`, or `false` for an id it does not hold. Reverting **consumes** that snapshot and every one taken after it, as on Hardhat and anvil. The [clock](#mining) follows anvil: a pending next timestamp and the `evm_increaseTime` offset are restored, the interval is kept. With persistence, a revert saves the reverted chain. viem's `snapshot` / `revert` test actions work unchanged in every mode. See [Snapshots](#snapshots-evm_snapshot--evm_revert) for the cost |
 | `evm_sendRawTransactionAs` / `evm_sendRawTransactionSyncAs` | `[raw, from]` — execute as `from`, **skipping ecrecover**. Only exist when `senderMode: 'trusted'`; otherwise a loud `-32601`. See [Sender mode](#sender-mode-recover-authenticated-default-vs-trusted-no-ecrecover) |
 
@@ -897,9 +898,52 @@ With the compiler's source maps, that is enough to name the Solidity lines. The 
 - **A call that succeeds costs nothing.** One that fails is run a second time, with recording on, in the same block and on the same state. Nothing of that second run can be seen: no state, no clock, no `console.log`. It is slower: a call that burns 16.7 million gas in a tight loop takes 65 ms instead of 26.
 - **No trace rather than a wrong one.** There is none when the second run did not end as the first, when nothing ran (an unknown block, a value the sender does not have), or when the recording itself failed.
 - **It is bounded**, and cannot harm the node: it runs on an EVM instance of its own. `jumpsDropped`, `dataDropped` and `framesDropped` say what was too much to keep.
-- **To explain a mined transaction**, replay it with `eth_call` on the block before, with its gas limit less `trace.intrinsicGas`. If `trace.gasUsed` is then not the receipt's `gasUsed`, do not trust it: the replay may have run differently.
+- **To explain a mined transaction**, use [`debug_traceTransaction`](#traces-debug_tracetransaction-debug_tracecall), which runs it as it ran. A replay with `eth_call` on the block before misses the transactions before it in its block, and any `evm_set*` cheat made since that block.
 
 It takes `webevm/evm2`, with evm2-wasm 0.2.0 or later. A node on another engine is refused when it is created. See [ADR 0023](docs/adr/0023-a-failed-read-is-run-again-to-say-what-ran.md).
+
+## Traces (`debug_traceTransaction`, `debug_traceCall`)
+
+Opt in with `debugTrace`, a function that gives the tracer. It is called at the first trace, so an app that never traces loads neither the tracer nor `evm2.wasm`:
+
+```ts
+import {createNode} from 'webevm';
+import {wasmUrl} from 'evm2-wasm/wasm-url'; // pnpm add evm2-wasm (0.3 or later)
+
+const node = await createNode({
+  stateHistory: {blocks: 64},
+  debugTrace: () => import('webevm/debug-trace').then(({debugTracer}) => debugTracer({wasm: wasmUrl})),
+});
+
+await node.request({method: 'debug_traceTransaction', params: [hash]}); // every step
+await node.request({method: 'debug_traceTransaction', params: [hash, {tracer: 'callTracer'}]});
+await node.request({method: 'debug_traceCall', params: [tx, 'pending']}); // why an estimate failed
+```
+
+In a Worker the option goes in the worker's module: `exposeNode({debugTrace: () => ...})`.
+
+- **On every engine.** A trace always runs on evm2, in an instance of its own, whatever engine the node is on. The node's engine is not touched.
+- **As it ran, or not at all.** The transaction runs again in its block, on the state it had, after the transactions before it. Each must end with the status, the gas and the logs of its receipt. If one does not, the request fails and says which and in what, since the engines should agree: please report it.
+- **Of the blocks in the [`stateHistory`](#state-reads-at-past-blocks-statehistory) window.** Without that option `debug_traceTransaction` is refused, and `debug_traceCall` works at the head. Blocks that a webevm before 0.19 saved in a dump cannot be traced: it did not keep apart what a cheat changed just before them. Those it saved in the [log](#persistence-indexeddb) after the last base dump can.
+- **`debug_traceCall` runs on evm2 too**, and there is no receipt to compare it with. `gas` is a transaction's limit, as on geth, while an `eth_call` here gets its `gas` on top of what a transaction pays first. At `pending` it runs where `eth_estimateGas` does: in the next block, after the transactions waiting for it, with the most gas a transaction may have. `stateOverrides` are applied, `blockOverrides` and `txIndex` refused.
+- **The chain is not touched**: nothing a trace does is kept, saved or seen by another request. Requests that arrive during one wait for it, as they do for any other. In Chromium on a desktop, the calls and jumps of a transaction that burns all of its 16.7 million gas take 0.1 to 0.2 seconds, and a window of its steps up to 0.4. That is less than it took to mine. On a phone it can be several times that, and the page freezes meanwhile, so put the node in a Worker. The first trace also loads the tracer, which holds up no other request.
+
+### What to ask for
+
+The formats are those of the [`debug` methods of Ethereum's specification](https://github.com/ethereum/execution-apis/blob/main/src/debug/trace.yaml), compared with geth's field by field (`docs/spikes/debug-traces-against-geth/`).
+
+| `tracer` | Answers | Options |
+|---|---|---|
+| none | the steps | `enableMemory`, `disableStack`, `disableStorage`, `enableReturnData`, `limit` (how many steps, where geth counts bytes), and `offset`, the first one (webevm's own) |
+| `callTracer` | the calls, nested | `tracerConfig`: `onlyTopCall`, `withLog` |
+| `prestateTracer` | the accounts and slots it touched, as they were | `tracerConfig`: `diffMode`, `disableCode`, `disableStorage`, `includeEmpty` |
+| `webevmOutlineTracer` | the calls in a list, each with its first and last step and where it ended, and every jump with the number of its step | none |
+
+**`webevmOutlineTracer` and `offset` are not standard, and not stable**: they are for a debugger that shows a transaction of millions of steps, and may change until there is one. It asks for the outline, then for windows of steps: `{offset: 120_000, limit: 200, enableMemory: true}`.
+
+**An answer that is too large is refused, never cut.** The error says what to ask for instead. By default an answer holds 8 million stack items, words of memory, slots and jumps, a step counting for 8: about 400,000 steps with 12 items on the stack, and 100 to 200 MB of memory. `debugTracer({wasm, maxItems})` changes it.
+
+The words of an `error` are close to geth's, and not the same. `prestateTracer` lists two things geth leaves out: the account an EIP-7702 delegation of the same transaction points to, and a slot whose SLOAD or SSTORE ran out of gas. See [ADR 0024](docs/adr/0024-a-trace-runs-on-evm2-and-must-end-as-the-receipt.md).
 
 ## On comprehensive EVM test fixtures (`ethereum/tests`)
 

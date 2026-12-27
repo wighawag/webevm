@@ -43,6 +43,7 @@
  */
 import type {Common} from '@ethereumjs/common';
 import type {Block} from '@ethereumjs/block';
+import type {TypedTransaction} from '@ethereumjs/tx';
 import {
 	bigIntToBytes,
 	bytesToBigInt,
@@ -555,7 +556,7 @@ export function createWasmEngine(
 
 		async transact(request: TransactionRequest): Promise<TransactionResult> {
 			store.beginExecution();
-			const tx = request.tx as TransactionFields;
+			const {tx} = request;
 
 			// THE SENDER IS THE SEAM'S VALUE, and this engine must never derive one of
 			// its own — not by `Revm#recoverSigner`, and not by asking the transaction
@@ -567,54 +568,9 @@ export function createWasmEngine(
 			// construction: `transact` takes `from` directly and recovers nothing.
 			const sender = request.sender.bytes;
 			const options: ExecuteOptions = {
-				from: sender,
-				data: tx.data ?? EMPTY_DATA,
-				value: tx.value ?? 0n,
-				gasLimit: tx.gasLimit,
-				// THE NONCE IS SUPPLIED AND THE CHECK IS NOT MENTIONED. `Revm#transact`
-				// and `Revm#create` default `checkNonce` ON precisely because a caller who
-				// forgets it gets a silently replayable transaction, and the node's
-				// callers must not be able to reach that choice at all: it is decided by
-				// WHICH METHOD OF THIS ENGINE was called (story 10 of the spec), so there
-				// is no `checkNonce` here to flip and no option on
-				// `TransactionRequest` to pass one through.
-				nonce: tx.nonce,
-				...feesOf(tx),
-				// EIP-2930/1559 access list, in revm's own shape. Charged and warmed by
-				// revm; the node does not price it. DROPPING it is not caught by a
-				// cross-engine gas diff alone, because a list the node also failed to charge
-				// on the other engine AGREES: that run is in
-				// `docs/spikes/eip-2930-access-lists-are-charged-and-warmed/measurements.md`,
-				// with an empty `mismatches` beside seven wrong gas figures. What catches it
-				// is absolute and lives in `test/revm-access-list.spec.ts`: the same
-				// transaction WITH the list and with an EMPTY one, held to the protocol's own
-				// arithmetic on both engines. Listing an entry the transaction touches is 100
-				// gas CHEAPER (charged 2,400/1,900, warmed for 2,500/2,000); listing entries
-				// it never touches is +6,200 exactly; a dropped list is 0.
-				...(tx.accessList !== undefined && tx.accessList.length > 0
-					? {
-							accessList: tx.accessList.map(([address, storageKeys]) => ({
-								address,
-								storageKeys,
-							})),
-						}
-					: {}),
-				// EIP-7702's authorization list (a type-4 transaction, Prague on), in
-				// revm's shape. revm recovers each authority and applies the delegations
-				// itself, exactly as `runTx` does on the default engine: an authorization
-				// is a SIGNATURE inside the transaction, not its sender, so recovering it
-				// is execution and not sender derivation, and the seam carries the list
-				// on the transaction rather than as a node-decided value.
-				...authorizationsOf(tx),
-				// NOT MAPPED, and named so it is a known gap rather than an oversight:
-				// EIP-4844's `blobVersionedHashes` / `maxFeePerBlobGas` (a type-3
-				// transaction). The type-3 receipt is incomplete on BOTH engines
-				// (`blobGasUsed` / `blobGasPrice` are absent from the seam's result
-				// altogether), and that limitation is documented where it would be met
-				// by `document-the-type-3-receipt-gap-where-it-would-be-met`.
+				...transactionOptionsOf(tx, sender, request.block),
 				spec,
 				chainId,
-				block: blockEnvOf(request.block),
 				// Console logging's observation (ADR 0018), the one option this path
 				// shares with the read path: it changes no validity rule and nothing
 				// about the execution, and revm-wasm allows it with committing.
@@ -783,6 +739,67 @@ function recordedCallsOf(outcome: Outcome): {
 		: {recordedCalls: outcome.recordedCalls};
 }
 
+/**
+ * A MINED TRANSACTION, as evm-wasm-loader takes it, but for its `to` and the fork. ONE
+ * mapping for `transact` above and for `webevm/debug-trace`, which has to run the
+ * transaction again exactly as it ran.
+ */
+export function transactionOptionsOf(
+	transaction: TypedTransaction,
+	sender: Uint8Array,
+	block: Block,
+): ExecuteOptions {
+	const tx = transaction as TransactionFields;
+	return {
+		from: sender,
+		data: tx.data ?? EMPTY_DATA,
+		value: tx.value ?? 0n,
+		gasLimit: tx.gasLimit,
+		// THE NONCE IS SUPPLIED AND THE CHECK IS NOT MENTIONED. `Revm#transact`
+		// and `Revm#create` default `checkNonce` ON precisely because a caller who
+		// forgets it gets a silently replayable transaction, and the node's
+		// callers must not be able to reach that choice at all: it is decided by
+		// WHICH METHOD OF THIS ENGINE was called (story 10 of the spec), so there
+		// is no `checkNonce` here to flip and no option on
+		// `TransactionRequest` to pass one through.
+		nonce: tx.nonce,
+		...feesOf(tx),
+		// EIP-2930/1559 access list, in revm's own shape. Charged and warmed by
+		// revm; the node does not price it. DROPPING it is not caught by a
+		// cross-engine gas diff alone, because a list the node also failed to charge
+		// on the other engine AGREES: that run is in
+		// `docs/spikes/eip-2930-access-lists-are-charged-and-warmed/measurements.md`,
+		// with an empty `mismatches` beside seven wrong gas figures. What catches it
+		// is absolute and lives in `test/revm-access-list.spec.ts`: the same
+		// transaction WITH the list and with an EMPTY one, held to the protocol's own
+		// arithmetic on both engines. Listing an entry the transaction touches is 100
+		// gas CHEAPER (charged 2,400/1,900, warmed for 2,500/2,000); listing entries
+		// it never touches is +6,200 exactly; a dropped list is 0.
+		...(tx.accessList !== undefined && tx.accessList.length > 0
+			? {
+					accessList: tx.accessList.map(([address, storageKeys]) => ({
+						address,
+						storageKeys,
+					})),
+				}
+			: {}),
+		// EIP-7702's authorization list (a type-4 transaction, Prague on), in
+		// revm's shape. revm recovers each authority and applies the delegations
+		// itself, exactly as `runTx` does on the default engine: an authorization
+		// is a SIGNATURE inside the transaction, not its sender, so recovering it
+		// is execution and not sender derivation, and the seam carries the list
+		// on the transaction rather than as a node-decided value.
+		...authorizationsOf(tx),
+		// NOT MAPPED, and named so it is a known gap rather than an oversight:
+		// EIP-4844's `blobVersionedHashes` / `maxFeePerBlobGas` (a type-3
+		// transaction). The type-3 receipt is incomplete on BOTH engines
+		// (`blobGasUsed` / `blobGasPrice` are absent from the seam's result
+		// altogether), and that limitation is documented where it would be met
+		// by `document-the-type-3-receipt-gap-where-it-would-be-met`.
+		block: blockEnvOf(block),
+	};
+}
+
 /** Calldata for a transaction that carries none. */
 const EMPTY_DATA = /* @__PURE__ */ new Uint8Array();
 /**
@@ -903,7 +920,7 @@ function authorizationsOf(tx: TransactionFields): {
  * `prevRandao` getter THROWS on a pre-Merge fork — which stopped being belt and
  * braces the moment `berlin` and `london` were admitted.
  */
-function blockEnvOf(block: Block): BlockEnv {
+export function blockEnvOf(block: Block): BlockEnv {
 	const header = block.header;
 	return {
 		number: header.number,

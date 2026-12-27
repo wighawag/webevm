@@ -74,10 +74,14 @@ import type {
 } from 'evm-wasm-loader';
 
 /** The entry points built on this store, as its errors name them. */
-export type WasmEngineEntry = 'webevm/revm' | 'webevm/evm2';
+export type WasmEngineEntry =
+	| 'webevm/revm'
+	| 'webevm/evm2'
+	| 'webevm/debug-trace';
 const ENTRIES = {
 	'webevm/revm': {name: 'revm', factory: 'createRevmEngine'},
 	'webevm/evm2': {name: 'evm2', factory: 'createEvm2Engine'},
+	'webevm/debug-trace': {name: 'evm2', factory: 'debugTracer'},
 } as const;
 
 const HEX = /* @__PURE__ */ (() => {

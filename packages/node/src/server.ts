@@ -100,7 +100,21 @@ function send(response: ServerResponse, status: number, body?: object) {
 		response.writeHead(status).end();
 		return;
 	}
-	const bytes = Buffer.from(JSON.stringify(body));
+	let text: string;
+	try {
+		text = JSON.stringify(body);
+	} catch {
+		// Past what a string can hold in Node, half a gigabyte: a trace can be that long.
+		const id = Array.isArray(body) ? null : (body as {id?: unknown}).id;
+		text = JSON.stringify(
+			refusal(
+				id,
+				-32000,
+				'the answer is too large to be sent. A trace can be asked for in parts: with fewer things in it, or with limit and offset',
+			),
+		);
+	}
+	const bytes = Buffer.from(text);
 	response
 		.writeHead(status, {
 			'content-type': 'application/json',
