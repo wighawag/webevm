@@ -1253,7 +1253,13 @@ export interface SerializedHistoryBlock {
 	 */
 	transactions?:
 		| 'same'
-		| Omit<SerializedHistoryBlock, 'number' | 'transactions'>;
+		| Omit<SerializedHistoryBlock, 'number' | 'transactions' | 'engine'>;
+	/**
+	 * The engine that mined the block ({@link Engine.id}), for a trace: they answer a few
+	 * things apart. ABSENT when a log replayed the block on another engine, or on a base dump
+	 * whose load gave an account its code back: what ran may then not be what was mined.
+	 */
+	engine?: string;
 }
 
 export interface SerializedBlock {

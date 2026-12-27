@@ -49,9 +49,12 @@ const recordsOf = ({history}: SerializedState) =>
 				: slot0(transactions.storage),
 		];
 	});
-const withoutNewField = (state: SerializedState) => {
+const withoutNewFields = (state: SerializedState) => {
 	const plain = copy(state);
-	for (const record of plain.history!) delete record.transactions;
+	for (const record of plain.history!) {
+		delete record.transactions;
+		delete record.engine;
+	}
 	return plain;
 };
 
@@ -69,9 +72,9 @@ async function check(engine: string, saved: any) {
 	const dump = await node.dumpState();
 	out.records = recordsOf(dump);
 	out.reads = await readsOf(askOf(node));
-	// but for the new field, what 0.18 saved
+	// but for the new fields, what 0.18 saved
 	out.sameDump =
-		JSON.stringify(canonical(withoutNewField(dump))) ===
+		JSON.stringify(canonical(withoutNewFields(dump))) ===
 		JSON.stringify(canonical(saved.dump));
 	const id = await askOf(node)('evm_snapshot');
 	await askOf(node)('eth_sendRawTransaction', saved.chain.raws[4]);

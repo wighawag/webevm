@@ -31,6 +31,7 @@ import type {TypedTransaction} from '@ethereumjs/tx';
 import type {Address} from '@ethereumjs/util';
 import {
 	createEvm,
+	KECCAK_EMPTY,
 	readTrace,
 	type AccountChange,
 	type AccountState,
@@ -191,7 +192,15 @@ export interface TraceConfig {
 export interface TraceHost {
 	readonly common: Common;
 	readonly stateManager: OverlayStorageStateManager;
+	/** `undefined` when no block has that number. */
 	readonly getBlockHash: (number: bigint) => Uint8Array | undefined;
+	/** What BLOCKHASH then gave. */
+	readonly noBlockHash: Uint8Array;
+	/**
+	 * The node's engine goes on running the code of a contract that was destroyed, or whose
+	 * account has none. The default one does, and evm2 does not.
+	 */
+	readonly runsLeftCode: boolean;
 }
 
 /** A transaction of the block, in the order they were mined. */
@@ -744,12 +753,16 @@ function prestateTracer(c: NonNullable<TraceConfig['tracerConfig']>): Tracer {
 			delete was.storage;
 			if (Object.keys(storage).length > 0) was.storage = storage;
 			const balance = quantity(change.balance);
+			const codeHash = hex(change.codeHash);
+			// none, when a delegation was removed
+			const hasOtherCode = codeHash !== (was.codeHash ?? hex(NO_CODE));
 			const nonce = Number(change.nonce);
 			const now: PrestateAccount = {
 				...(balance !== was.balance && {balance}),
 				...(nonce !== (was.nonce ?? 0) && {nonce}),
-				...(change.code && !c.disableCode && {code: hex(change.code)}),
-				...(change.code && {codeHash: hex(change.codeHash)}),
+				...(hasOtherCode &&
+					!c.disableCode && {code: hex(change.code ?? EMPTY)}),
+				...(hasOtherCode && {codeHash}),
 				...(Object.keys(written).length > 0 && {storage: written}),
 			};
 			const isModified =
@@ -825,9 +838,38 @@ class RecordingStore implements StateStore {
 		{account: AccountState | undefined; slots: Map<string, string>}
 	>();
 	isRecording = false;
+	/** Why evm2 may not have run what the node ran: see {@link refuseDoubt}. */
+	#doubt: string | undefined;
+	readonly #host: TraceHost;
+	/** Destroyed by a transaction of the block that ran before. */
+	readonly #destroyed = new Set<string>();
 
-	constructor(store: SimpleStateManagerStore) {
+	constructor(store: SimpleStateManagerStore, host: TraceHost) {
 		this.#store = store;
+		this.#host = host;
+	}
+	afterTransaction({stateChanges}: Outcome) {
+		for (const {address, selfdestructed, deleted} of stateChanges ?? [])
+			if (selfdestructed && deleted) this.#destroyed.add(hex(address));
+	}
+	/**
+	 * Refuses a trace that no receipt could tell to be wrong: a transaction that uses all
+	 * its gas has the same receipt whatever it ran.
+	 */
+	refuseDoubt() {
+		if (this.#doubt)
+			throw failed(
+				`the trace is not given, because it could be wrong: ${this.#doubt}.`,
+			);
+	}
+	#checkCode(key: string, account: AccountState | undefined) {
+		const {runsLeftCode, stateManager} = this.#host;
+		const {codeStack} = stateManager;
+		const isLeft = () =>
+			(!account || sameBytes(account.codeHash, NO_CODE)) &&
+			(codeStack[codeStack.length - 1].get(key as Hex)?.length ?? 0) > 0;
+		if (runsLeftCode && (this.#destroyed.has(key) || isLeft()))
+			this.#doubt ??= `it uses ${key}, a contract that was destroyed or lost its code, and whose code this node kept`;
 	}
 	codeOf(codeHash: Uint8Array) {
 		return this.#store.getCode(codeHash);
@@ -840,8 +882,9 @@ class RecordingStore implements StateStore {
 	}
 	getAccount(address: Uint8Array) {
 		const account = this.#store.getAccount(address);
-		const key = this.isRecording && hex(address);
-		if (key && !this.accounts.has(key))
+		const key = hex(address);
+		this.#checkCode(key, account);
+		if (this.isRecording && !this.accounts.has(key))
 			this.accounts.set(key, {account, slots: new Map()});
 		return account;
 	}
@@ -859,7 +902,7 @@ class RecordingStore implements StateStore {
 		return this.#store.getCode(codeHash);
 	}
 	getBlockHash(number: bigint) {
-		return this.#store.getBlockHash(number);
+		return this.#store.getBlockHash(number) ?? this.#host.noBlockHash;
 	}
 	setAccount(address: Uint8Array, account: AccountState) {
 		this.#store.setAccount(address, account);
@@ -905,6 +948,9 @@ function differences(outcome: Outcome, receipt: SerializedReceipt): string[] {
 	return found;
 }
 
+/** The code hash of an account that has none: keccak256 of nothing. */
+const NO_CODE = /* @__PURE__ */ KECCAK_EMPTY;
+
 /** The first outcome format of evm2-wasm with traces. */
 const TRACE_OUTCOME_FORMAT = 7;
 
@@ -926,14 +972,15 @@ export async function debugTracer(
 			`webevm/debug-trace: this evm2.wasm cannot record a trace: it has outcome format ${outcomeFormatVersion}, and evm2-wasm 0.3.0 and later have ${TRACE_OUTCOME_FORMAT}.`,
 		);
 
-	async function start({common, stateManager, getBlockHash}: TraceHost) {
+	async function start(host: TraceHost) {
+		const {common, stateManager, getBlockHash} = host;
 		const hardfork = common.hardfork();
 		const spec = WASM_SPEC_BY_HARDFORK[hardfork];
 		if (spec === undefined)
 			throw failed(`a trace cannot be made on hardfork '${hardfork}'.`);
 		const store = new SimpleStateManagerStore('webevm/debug-trace');
 		store.bind(stateManager, {blockHash: getBlockHash});
-		const reads = new RecordingStore(store);
+		const reads = new RecordingStore(store, host);
 		const evm = await createEvm({
 			wasm: module,
 			state: reads,
@@ -955,6 +1002,7 @@ export async function debugTracer(
 			recordTrace: {...tracer.record, maxBytes: maxItems * 8},
 		});
 		reads.isRecording = false;
+		reads.refuseDoubt();
 		check(outcome);
 		const trace = outcome.recordedTrace!;
 		if (trace.truncated) throw tooLarge(tracer.next);
@@ -1019,7 +1067,10 @@ export async function debugTracer(
 				const last = transactions[transactions.length - 1];
 				let firstLog = 0;
 				for (const before of transactions.slice(0, -1)) {
-					checked(run(before), before);
+					const outcome = run(before);
+					reads.refuseDoubt();
+					checked(outcome, before);
+					reads.afterTransaction(outcome);
 					firstLog += before.receipt.logs.length;
 				}
 				reads.touch(last.sender.bytes);

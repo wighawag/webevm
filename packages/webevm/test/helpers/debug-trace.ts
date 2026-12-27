@@ -3,9 +3,11 @@
  * public surface: `debug_traceTransaction` and `debug_traceCall` (ADR 0024). What they
  * must say is in ../debug-trace-expected.ts.
  */
+import {getContractAddress} from 'viem';
 import {privateKeyToAccount} from 'viem/accounts';
 import {createNode} from '../../src/node.js';
 import {debugTracer} from '../../src/debug-trace.js';
+import {createEvm2Engine} from '../../src/evm2.js';
 import {createIndexedDBPersistence} from '../../src/persistence.js';
 import type {
 	Engine,
@@ -297,6 +299,133 @@ export async function runDebugTrace(
 				BigInt(await ask(node, 'eth_getStorageAt', READS, '0x0', 'latest')),
 		};
 		await node.dispose();
+	}
+
+	// ---- what no receipt can tell: all the gas is used, whatever ran ----
+	{
+		const FACTORY = at('a7');
+		// answers 42, or destroys itself when it is given data
+		const init =
+			'0x60108060095f395ff3' + '3615600757' + '33ff5b602a5f5260205ff3';
+		const size = (init.length - 2) / 2;
+		const child = getContractAddress({
+			opcode: 'CREATE2',
+			from: FACTORY,
+			salt: slot(0),
+			bytecode: init as Hex,
+		}).toLowerCase() as Hex;
+		const node = await make({hardfork: 'cancun'});
+		// makes the child and has it destroy itself, in one transaction
+		await ask(
+			node,
+			'evm_setCode',
+			FACTORY,
+			`0x7f${init.slice(2).padEnd(64, '0')}5f525f60${size.toString(16)}5f5ff5505f5f60015f5f73${child.slice(2)}5af15000`,
+		);
+		// calls it, then INVALID
+		await ask(
+			node,
+			'evm_setCode',
+			READS,
+			`0x60205f5f5f5f73${child.slice(2)}5af150fe`,
+		);
+		await send(node, 0, FACTORY);
+		const burnt = await send(node, 1, READS);
+		// a later block touches it too, so that going back restores it
+		await ask(
+			node,
+			'evm_setCode',
+			COUNTS,
+			`0x5f5f5f5f5f73${child.slice(2)}5af100`,
+		);
+		await send(node, 2, COUNTS);
+		const seen = async (n: SlimNode) => {
+			const answer = await said(trace(n, burnt));
+			if (answer !== 'no error') return answer;
+			const {calls} = await trace(n, burnt, {tracer: 'callTracer'});
+			return `the child gave ${calls[0].output ?? 'nothing'}`;
+		};
+		const loaded = await make({hardfork: 'cancun'});
+		await loaded.loadState(await node.dumpState());
+		out.destroyed = [await seen(node), await seen(loaded)];
+		for (const n of [node, loaded]) await n.dispose();
+	}
+
+	// ---- a delegation that was removed: said by diffMode, and not back after a load ----
+	{
+		const node = await make({hardfork: 'prague'});
+		const point = async (nonce: number, address: Hex) =>
+			send(node, nonce, READS, {
+				type: 'eip7702',
+				authorizationList: [
+					await other.signAuthorization({chainId: 31337, address, nonce}),
+				],
+			});
+		await point(0, COUNTS);
+		const removal = await point(1, `0x${'00'.repeat(20)}`);
+		await ask(
+			node,
+			'evm_setCode',
+			READS,
+			`0x73${other.address.slice(2)}3f5000`, // EXTCODEHASH
+		);
+		const asks = await send(node, 2, READS);
+		const diff = await trace(node, removal, {
+			tracer: 'prestateTracer',
+			tracerConfig: {diffMode: true},
+		});
+		const {code, codeHash} = diff.post[other.address.toLowerCase()];
+		const hashSeen = async (n: SlimNode) =>
+			(await trace(n, asks)).structLogs[2].stack[0];
+		const before = await hashSeen(node);
+		const loaded = await make({hardfork: 'prague'});
+		await loaded.loadState(await node.dumpState());
+		out.undelegated = {code, codeHash, seen: [before, await hashSeen(loaded)]};
+		for (const n of [node, loaded]) await n.dispose();
+	}
+
+	// ---- block numbers that go down ----
+	{
+		const first = await withCode(await make({blockEnv: {number: 30n}}));
+		await ask(first, 'evm_setStorageAt', READS, slot(0), slot(7));
+		const high = await send(first, 0, READS);
+		const low = await withCode(await make({blockEnv: {number: 3n}}));
+		await low.loadState(await first.dumpState());
+		await ask(low, 'evm_setStorageAt', READS, slot(0), slot(8));
+		const mined = await send(low, 1, READS);
+		out.lowerNumber = [await readBy(low, mined), await said(trace(low, high))];
+		for (const n of [first, low]) await n.dispose();
+	}
+
+	// ---- mined on one engine, opened on another: as the one that mined it answered ----
+	if (!(await makeEngine())) {
+		const engine = () => createEvm2Engine({wasm: evm2});
+		const code = '0x600640805f5500'; // SSTORE(0, BLOCKHASH(6)), and no block 6
+		const node = await make({blockEnv: {number: 7n}});
+		await ask(node, 'evm_setCode', READS, code);
+		const hash = await send(node, 0, READS);
+		const loaded = await make({engine: await engine()});
+		await loaded.loadState(await node.dumpState());
+		const seen = async (n: SlimNode) =>
+			(await trace(n, hash)).structLogs[2].stack[0];
+		const db = `debug-trace-${Math.random()}`;
+		const saved = (more: NodeOptions = {}) =>
+			make({
+				...more,
+				blockEnv: {number: 7n},
+				persistence: createIndexedDBPersistence({db}) as any,
+			});
+		const first = await saved();
+		// one that both engines run alike: the block itself is replayed on the other
+		await ask(first, 'evm_setCode', READS, CODE[READS]);
+		const plain = await send(first, 0, READS);
+		await first.dispose();
+		const reopened = await saved({engine: await engine()});
+		out.otherEngine = {
+			same: (await seen(node)) === (await seen(loaded)),
+			replayed: await said(trace(reopened, plain)),
+		};
+		for (const n of [node, loaded, reopened]) await n.dispose();
 	}
 
 	// ---- a trace changes nothing, here or in what is mined after it ----

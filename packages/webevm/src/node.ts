@@ -79,7 +79,11 @@ function hexToBytes(s: string): Uint8Array {
 	return hexToBytesStrict((s.startsWith('0x') ? s : '0x' + s) as `0x${string}`);
 }
 import {keccak_256} from '@noble/hashes/sha3.js';
-import {connectEngine, createEthereumjsEngine} from './engine.js';
+import {
+	connectEngine,
+	createEthereumjsEngine,
+	ETHEREUMJS_ENGINE_ID,
+} from './engine.js';
 // Sender derivation stays the node's on every engine; what an engine may lend it
 // is the CURVE step. See ./sender-recovery.ts.
 import {recoverSender} from './sender-recovery.js';
@@ -268,11 +272,13 @@ interface SealedBlock {
 	number: number;
 	changes: ChangeSet;
 	transactions?: ChangeSet;
+	/** The engine that mined it, when that is known to be what ran: see {@link SerializedHistoryBlock}. */
+	engine?: string;
 }
 
 type SerializedChanges = Omit<
 	SerializedHistoryBlock,
-	'number' | 'transactions'
+	'number' | 'transactions' | 'engine'
 >;
 
 function serializeSealed(r: SealedBlock): SerializedHistoryBlock {
@@ -280,6 +286,7 @@ function serializeSealed(r: SealedBlock): SerializedHistoryBlock {
 	if (r.transactions === r.changes) out.transactions = 'same';
 	else if (r.transactions !== undefined)
 		out.transactions = serializeChangeSet(r.number, r.transactions);
+	if (r.engine !== undefined) out.engine = r.engine;
 	return out;
 }
 
@@ -294,6 +301,7 @@ function deserializeSealed(r: SerializedHistoryBlock): SealedBlock {
 					? changes
 					: deserializeChangeSet(r.transactions),
 		}),
+		...(r.engine !== undefined && {engine: r.engine}),
 	};
 }
 
@@ -663,7 +671,7 @@ interface StateEntry {
 	clearStorage: boolean;
 	/** Slot writes, keys 32 bytes, values in shortest form. */
 	slots: {key: Uint8Array; value: Uint8Array}[];
-	/** The account is ABSENT: emptied code, then deleted, as the LAST step. */
+	/** The account is ABSENT: deleted, as the LAST step. */
 	absent: boolean;
 }
 
@@ -2032,6 +2040,9 @@ export async function createNodeWithInternals(
 				headBlockChangeSet,
 				transactionChanges ?? headBlockChangeSet,
 				stateHistoryBlocks,
+				replay && (replay.engine !== engine.id || gaveCodeBack)
+					? undefined
+					: engine.id,
 			);
 		if (replay) return {blockNumber, blockHash, txHashes};
 		// THE BLOCK'S LOG RECORD (ADR 0019), appended when the job ends: its header
@@ -2099,14 +2110,16 @@ export async function createNodeWithInternals(
 		changes: ChangeSet,
 		transactions: ChangeSet,
 		window: number,
+		minedBy: string | undefined,
 	): void {
 		const newest = sealed[sealed.length - 1];
 		if (newest !== undefined && newest.number === number) {
 			// The block there is now, whose transactions are the newer ones. The merge
 			// takes `changes` apart, and `transactions` may be it.
 			newest.transactions = copyChangeSet(transactions);
+			newest.engine = minedBy;
 			mergeChangeSetOlderWins(newest.changes, changes);
-		} else sealed.push({number, changes, transactions});
+		} else sealed.push({number, changes, transactions, engine: minedBy});
 		const oldestKept = latestNumber - window;
 		let drop = 0;
 		while (drop < sealed.length && sealed[drop].number <= oldestKept) drop++;
@@ -3238,10 +3251,14 @@ export async function createNodeWithInternals(
 	 * whole), and these are the sealed records themselves, which a later read
 	 * still needs intact.
 	 */
-	function historicalEntries(
-		k: number,
-		ofTransactions?: ChangeSet,
-	): StateEntry[] {
+	function historicalEntries(k: number): StateEntry[] {
+		return stateBefore(
+			sealed.filter((r) => r.number > k).map((r) => r.changes),
+		);
+	}
+
+	/** The state before `undo`, change sets oldest first, and what is not in a block yet. */
+	function stateBefore(undo: readonly ChangeSet[]): StateEntry[] {
 		const accounts = new Map<string, Account | undefined>();
 		const code = new Map<string, Uint8Array | undefined>();
 		const storage = new Map<string, Map<string, Uint8Array | undefined>>();
@@ -3262,8 +3279,7 @@ export async function createNodeWithInternals(
 			}
 			for (const addressKey of cs.storageCleared) cleared.add(addressKey);
 		};
-		if (ofTransactions) take(ofTransactions);
-		for (const record of sealed) if (record.number > k) take(record.changes);
+		for (const changes of undo) take(changes);
 		const open = changeSets?.peekChangeSet();
 		if (open) take(open);
 
@@ -3471,13 +3487,10 @@ export async function createNodeWithInternals(
 	 *  2. THE ACCOUNT: a whole account replaces what `putCode` left (its `codeHash`
 	 *     is K's own), and `balance` / `nonce` are a read-modify-write on top.
 	 *  3. STORAGE: a clear, then the slots.
-	 *  4. ABSENT LAST: an empty code entry, then `deleteAccount`. The account must
-	 *     read as ABSENT, not as a zero account, and two upstream behaviours stand
-	 *     in the way: `putCode` creates an account (so the code is emptied BEFORE
-	 *     the delete), and `deleteAccount` leaves the address's code in the code
-	 *     map, where `eth_getCode` and the default engine's `EXTCODESIZE` would
-	 *     still see it (so the code is emptied at all). `deleteAccount` also clears
-	 *     the storage.
+	 *  4. ABSENT LAST: `deleteAccount`, since `putCode` creates an account. It
+	 *     clears the storage too, and leaves the code, as it did when the account
+	 *     went: code set since is undone by step 1, and code that a destroyed
+	 *     contract had left is what the default engine still ran.
 	 */
 	async function applyStateEntry(e: StateEntry): Promise<void> {
 		if (e.code !== undefined) await sm.putCode(e.address, e.code);
@@ -3491,10 +3504,7 @@ export async function createNodeWithInternals(
 		if (e.clearStorage) await sm.clearStorage(e.address);
 		for (const {key, value} of e.slots)
 			await sm.putStorage(e.address, key, value);
-		if (e.absent) {
-			await sm.putCode(e.address, new Uint8Array(0));
-			await sm.deleteAccount(e.address);
-		}
+		if (e.absent) await sm.deleteAccount(e.address);
 	}
 
 	/**
@@ -4134,11 +4144,14 @@ export async function createNodeWithInternals(
 	 * block has (its numbering jumps, with `blockEnv.number`) with the hash of the head of
 	 * the time, `head`, and a wasm engine with zero.
 	 */
-	const traceHost = (head: string): TraceHost => ({
+	const traceHost = (head: string, minedBy: string): TraceHost => ({
 		common,
 		stateManager: sm,
-		getBlockHash: (number) =>
-			blockHashOf(number) ?? (options.engine ? undefined : hexToBytes(head)),
+		getBlockHash: blockHashOf,
+		noBlockHash: hexToBytes(
+			minedBy === ETHEREUMJS_ENGINE_ID ? head : ZERO_HASH,
+		),
+		runsLeftCode: minedBy === ETHEREUMJS_ENGINE_ID,
 	});
 	/** Runs `trace` where all it writes is undone. */
 	const undone = <T>(trace: () => Promise<T>) =>
@@ -4184,7 +4197,8 @@ export async function createNodeWithInternals(
 				-32000,
 				`${method}: this transaction, or one before it in its block, is not where its record says (its block was replaced or never stored, or another transaction has the same hash), so it cannot be run again.`,
 			);
-		const undo = sealed.find((r) => r.number === number);
+		const position = sealed.findLastIndex((r) => r.number === number);
+		const undo = sealed[position];
 		if (!undo) {
 			const oldest = sealed[0]?.number;
 			throw new RpcError(
@@ -4203,6 +4217,18 @@ export async function createNodeWithInternals(
 				-32000,
 				`historical state not available: block ${number} was saved by webevm 0.18 or before, which did not keep the state its transactions started from, so ${method} cannot run them again. Blocks mined since can be traced.`,
 			);
+		const minedBy = undo.engine;
+		if (minedBy === undefined)
+			throw new RpcError(
+				-32000,
+				`${method}: block ${number} was replayed when the chain was reopened, on another engine or on a state that was not quite the one it was mined on, so what its transactions saw is not known.`,
+			);
+		const later = sealed.slice(position + 1);
+		if (later.some((r) => r.number <= number))
+			throw new RpcError(
+				-32000,
+				`${method}: a block mined after block ${number} has a lower number (blockEnv.number), so what the transaction saw of the chain is not known.`,
+			);
 		const list = mined!.map(({stx, receipt}): MinedTransaction => {
 			const raw = hexToBytes(stx!.raw);
 			const tx = createTxFromRLP(raw, {common});
@@ -4214,16 +4240,30 @@ export async function createNodeWithInternals(
 				isImpersonated: () => isImpersonated({tx, raw, sender}),
 			};
 		});
-		const entries = historicalEntries(number, undo.transactions);
+		const entries = stateBefore([
+			undo.transactions,
+			...later.map((r) => r.changes),
+		]);
 		return undone(async () => {
 			for (const e of entries) await applyStateEntry(e);
 			return tracer.traceTransaction(
-				traceHost(stored!.header.parentHash),
+				traceHost(stored!.header.parentHash, minedBy),
 				blockOf(stored!),
 				list,
 				config,
 			);
 		});
+	}
+
+	/** Whether the blocks after `k` follow it one by one, as the undo log takes them to. */
+	function goesUpFrom(k: number): boolean {
+		let before = blockStore.get(k)?.header.hash;
+		for (const {number} of sealed.filter((r) => r.number > k)) {
+			const header = blockStore.get(number)?.header;
+			if (header?.parentHash !== before) return false;
+			before = header?.hash;
+		}
+		return before === blockStore.get(latestNumber)?.header.hash;
 	}
 
 	/**
@@ -4243,6 +4283,12 @@ export async function createNodeWithInternals(
 		const overrides = parseStateOverrides(c.stateOverrides, method);
 		const isNext = tag === 'pending';
 		const k = isNext ? undefined : historicalBlock(tag, method);
+		// The undo log is then not in the order of the numbers.
+		if (k !== undefined && !goesUpFrom(k))
+			throw new RpcError(
+				-32000,
+				`${method}: the block numbers of this chain do not go up one after the other (blockEnv.number), so the state of block ${k} is not known. Ask at 'latest'.`,
+			);
 		const entries = [
 			...(k === undefined ? [] : historicalEntries(k)),
 			...overrides,
@@ -4258,7 +4304,7 @@ export async function createNodeWithInternals(
 			undone(async () => {
 				for (const e of entries) await applyStateEntry(e);
 				return tracer.traceCall(
-					traceHost(blockStore.get(latestNumber)!.header.hash),
+					traceHost(blockStore.get(latestNumber)!.header.hash, engine.id),
 					block,
 					params,
 					gas,
@@ -5057,6 +5103,8 @@ export async function createNodeWithInternals(
 		historyFloor = kept.length > 0 ? kept[0].number - 1 : latestNumber;
 	}
 
+	/** The state loaded last gave an account its code back: see the end of `loadState`. */
+	let gaveCodeBack = false;
 	async function loadState(state: SerializedState): Promise<void> {
 		// THE FORK IS PART OF THE CHAIN, so a dump from another one is REFUSED, before
 		// anything is written. A block's hash covers the header fields its fork
@@ -5091,8 +5139,18 @@ export async function createNodeWithInternals(
 			const acc = createAccountFromRLP(hexToBytes(accHex));
 			await sm.putAccount(createAddressFromString(addr), acc);
 		}
+		// Code whose account is gone or has none: a contract that was destroyed, or a delegation
+		// that was removed. A load gives the account its code back (below).
+		const leftCode: Address[] = [];
 		for (const [addr, c] of Object.entries(state.code)) {
-			await sm.putCode(createAddressFromString(addr), hexToBytes(c));
+			const address = createAddressFromString(addr);
+			const account = await sm.getAccount(address);
+			if (account && (c === '0x' || account.isContract()))
+				await sm.putCode(address, hexToBytes(c));
+			else {
+				sm.setCodeAt(address.toString(), hexToBytes(c));
+				leftCode.push(address);
+			}
 		}
 		for (const [addr, slots] of Object.entries(state.storage)) {
 			for (const [slot, val] of Object.entries(slots)) {
@@ -5160,6 +5218,12 @@ export async function createNodeWithInternals(
 		historyFloor = latestNumber;
 		if (stateHistoryBlocks !== undefined && state.history !== undefined)
 			loadHistory(state.history, stateHistoryBlocks);
+		// An account that left its code gets it back, as it always did: chains were saved that
+		// went on from there, and must replay the same. But it is a change made NOW, recorded
+		// as a cheat is, so that a trace of an earlier block runs without it.
+		gaveCodeBack = leftCode.length > 0;
+		for (const address of leftCode)
+			await sm.putCode(address, await sm.getCode(address));
 		// ...and the derived trie described that replaced state too. It is REBUILT
 		// from the loaded flat state, once, exactly as at construction: the dump
 		// carries no trie (it never has to: the flat state determines it), and a
@@ -5257,6 +5321,13 @@ export async function createNodeWithInternals(
 		return numHex(id);
 	}
 
+	/** Puts an open record back after a load, under what the load itself changed. */
+	function reopen(record: SerializedHistoryBlock): void {
+		const open = deserializeChangeSet(record);
+		mergeChangeSetOlderWins(open, changeSets!.takeChangeSet()!);
+		sm.replaceChangeSet(open);
+	}
+
 	async function revertToSnapshot(id: bigint): Promise<boolean> {
 		const snapshot = snapshots.get(id);
 		if (snapshot === undefined) return false;
@@ -5269,8 +5340,7 @@ export async function createNodeWithInternals(
 		sealed.length = 0;
 		sealed.push(...snapshot.sealed.map(deserializeSealed));
 		historyFloor = snapshot.historyFloor;
-		if (snapshot.open !== undefined)
-			sm.replaceChangeSet(deserializeChangeSet(snapshot.open));
+		if (snapshot.open !== undefined) reopen(snapshot.open);
 		headBlockChangeSet =
 			snapshot.headBlock && deserializeChangeSet(snapshot.headBlock);
 		pending.splice(0, pending.length, ...snapshot.pending);
@@ -5348,7 +5418,7 @@ export async function createNodeWithInternals(
 				last.number === head.number
 			)
 				sealed[sealed.length - 1] = deserializeSealed(head);
-			sm.replaceChangeSet(deserializeChangeSet(open));
+			reopen(open);
 		}
 		if (saved.covers === undefined) {
 			logSeq = lastSeq;

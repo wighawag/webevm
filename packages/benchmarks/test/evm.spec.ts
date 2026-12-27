@@ -114,7 +114,7 @@ const collected: Record<string, unknown>[] = [];
  *
  * RE-PINNED THIRTY-EIGHT TIMES SINCE. Most recent first:
  *
- * 533.3 -> 537.3 KB raw / 162.8 -> 164.4 KB gzip, by `debugTrace` (ADR 0024): the state a
+ * 533.3 -> 538.6 KB raw / 162.8 -> 164.9 KB gzip, by `debugTrace` (ADR 0024): the state a
  * mined transaction started from, kept in the undo log and its dump, and what
  * `debug_traceTransaction` and `debug_traceCall` check before they load the tracer. Half of
  * it is text of refusals. The tracer, evm2 and the formats are in `webevm/debug-trace`,
@@ -578,7 +578,7 @@ const collected: Record<string, unknown>[] = [];
  * read 424.7. Run `pnpm build` before trusting this test, which is why the repo's
  * `verify` is `format:check && build && test`, in that order.
  */
-const DEFAULT_ENTRY_BASELINE = {rawKB: 537.3, gzipKB: 164.4};
+const DEFAULT_ENTRY_BASELINE = {rawKB: 538.6, gzipKB: 164.9};
 const GZIP_SLACK = 1.01;
 
 // Build + serve once for the whole file (the cut contains all backends).
