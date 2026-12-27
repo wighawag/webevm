@@ -193,6 +193,8 @@ export interface PersistedBlockRecord {
 	stateRoot: string;
 	/** The id of the engine that mined it, for the refusal message only. */
 	engine: string;
+	/** See {@link SerializedState.leavesNoCode}. */
+	leavesNoCode?: true;
 }
 
 /**
@@ -214,6 +216,8 @@ export interface PersistedCheatRecord {
 	kind: 'cheat';
 	method: string;
 	params: unknown[];
+	/** See {@link SerializedState.leavesNoCode}. */
+	leavesNoCode?: true;
 }
 
 /**
@@ -631,6 +635,9 @@ export interface Engine {
 	 * `@ethereumjs/vm`'s `runTx` throws — so an engine reporting an invalid
 	 * transaction as a zero-gas result would have the node mine a block containing a
 	 * receipt for a transaction that never ran.
+	 *
+	 * An engine that throws in the MIDDLE of one is undone by the node, open checkpoints
+	 * and all, and the transaction is dropped (ADR 0025).
 	 */
 	transact(request: TransactionRequest): Promise<TransactionResult>;
 	/**
@@ -1211,6 +1218,13 @@ export interface SerializedState {
 	 */
 	unfolded?: {head?: SerializedHistoryBlock; open: SerializedHistoryBlock};
 	/**
+	 * Written only into a persistence log, on its base dump and on each record: by a webevm
+	 * that drops the code of an account with the account (ADR 0026). ABSENT means 0.18 or
+	 * before, which left it, and gave it back to the account when it loaded the state: what
+	 * it wrote is replayed as it ran.
+	 */
+	leavesNoCode?: true;
+	/**
 	 * Written only into a persistence log's BASE DUMP (ADR 0019): the digest of
 	 * the last record it covers, which the first record after it must name as
 	 * its `prev`. Ignored by every other reader.
@@ -1256,8 +1270,8 @@ export interface SerializedHistoryBlock {
 		| Omit<SerializedHistoryBlock, 'number' | 'transactions' | 'engine'>;
 	/**
 	 * The engine that mined the block ({@link Engine.id}), for a trace: they answer a few
-	 * things apart. ABSENT when a log replayed the block on another engine, or on a base dump
-	 * whose load gave an account its code back: what ran may then not be what was mined.
+	 * things apart. ABSENT when a log replayed the block on another engine, or while code was
+	 * left without its account (ADR 0026): what ran may then not be what was mined.
 	 */
 	engine?: string;
 }

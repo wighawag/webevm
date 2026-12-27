@@ -41,6 +41,7 @@
  * the node applied their gas rules above the seam (ADR 0008's fourth amendment,
  * ADR 0015).
  */
+import {EngineFailure} from './engine-failure.js';
 import type {Common} from '@ethereumjs/common';
 import type {Block} from '@ethereumjs/block';
 import type {TypedTransaction} from '@ethereumjs/tx';
@@ -259,11 +260,41 @@ function cannotRecordFrames(
  * point: it reads nothing until `connect` binds it, and throws if asked to.
  */
 export function createWasmEngine(
-	evm: Evm,
+	first: Evm,
 	store: SimpleStateManagerStore,
 	identity: WasmEngineIdentity,
 ): Engine {
 	const {entry, name} = identity;
+
+	let current = first;
+	let isSpent = false;
+	/**
+	 * The instance to use: a NEW ONE after one that threw. A module answers about a
+	 * transaction even when it refuses it, so what it throws is a trap, or an error of the
+	 * state it reads and writes, which unwinds through it. Either leaves it in the middle,
+	 * and it traps on everything it is asked afterwards.
+	 */
+	const instance = (): Evm => {
+		if (isSpent) current = current.sibling();
+		isSpent = false;
+		return current;
+	};
+	/** What fails here says nothing about the request: see {@link EngineFailure}. */
+	const orFailure = <T>(step: () => T): T => {
+		try {
+			return step();
+		} catch (e) {
+			throw new EngineFailure(e);
+		}
+	};
+	const run = <T>(step: (evm: Evm) => T): T =>
+		orFailure(() => {
+			const evm = instance();
+			isSpent = true;
+			const result = step(evm);
+			isSpent = false;
+			return result;
+		});
 
 	let spec: SpecName = 'CANCUN';
 	let chainId = 1n;
@@ -276,7 +307,7 @@ export function createWasmEngine(
 	// request fields COMMON to `revm.call` and `revm.create`.)
 	let nodeCommon: Common | undefined;
 
-	const noFrames = cannotRecordFrames(evm.outcomeFormatVersion, identity);
+	const noFrames = cannotRecordFrames(first.outcomeFormatVersion, identity);
 	type Recorded = Pick<Outcome, 'recordedFrames' | 'recordedFramesDropped'>;
 	// ANOTHER INSTANCE, over the same store, because recording can exhaust the one it
 	// runs on: it needs more of the JavaScript stack per nested call, and an
@@ -314,7 +345,7 @@ export function createWasmEngine(
 
 		// CALL RECORDING, declared from the artifact's outcome format (or refused
 		// with the reason why), see {@link wasmRecordsCalls}.
-		recordsCalls: wasmRecordsCalls(evm.outcomeFormatVersion, identity),
+		recordsCalls: wasmRecordsCalls(first.outcomeFormatVersion, identity),
 		recordsFrames,
 
 		connect(context: EngineContext): void {
@@ -502,10 +533,13 @@ export function createWasmEngine(
 			// defaults BOTH the other way (it is a transaction entry point), which is
 			// the mirror image of `transact` below, where both defaults are what a
 			// transaction wants and passing either would be a value a refactor can flip.
-			const on = recorded ? (recorder ??= evm.sibling()) : evm;
-			const outcome = isCreate
-				? on.create({...common, commit: false, checkNonce: false})
-				: on.call({...common, to: request.to!.bytes});
+			const read = (on: Evm) =>
+				isCreate
+					? on.create({...common, commit: false, checkNonce: false})
+					: on.call({...common, to: request.to!.bytes});
+			const outcome = recorded
+				? read((recorder ??= current.sibling()))
+				: run(read);
 			if (recorded) Object.assign(recorded, outcome);
 
 			// A REJECTION IS NOT A REVERT, and the difference decides what this read
@@ -615,10 +649,11 @@ export function createWasmEngine(
 			const sent: ExecuteOptions = request.allowContractSender
 				? {...options, commit: false, disableEip3607: true}
 				: options;
-			const outcome =
+			const outcome = run((evm) =>
 				tx.to === undefined
 					? evm.create(sent)
-					: evm.transact({...sent, to: tx.to.bytes});
+					: evm.transact({...sent, to: tx.to.bytes}),
+			);
 
 			// A TRANSACTION THAT NEVER RAN IS NOT A RECEIPT. revm reports an invalid
 			// transaction as an OUTCOME (`status: 'validation-error'`, zero gas, nothing
@@ -645,7 +680,8 @@ export function createWasmEngine(
 				);
 			}
 
-			if (request.allowContractSender) store.apply(outcome.stateChanges!);
+			if (request.allowContractSender)
+				orFailure(() => store.apply(outcome.stateChanges!));
 
 			const created = createdAddressOf(outcome, tx, sender);
 			return {
@@ -707,7 +743,7 @@ export function createWasmEngine(
 			r: Uint8Array,
 			s: Uint8Array,
 		): Uint8Array | undefined {
-			return evm.recoverSigner({hash, v: recoveryId, r, s});
+			return instance().recoverSigner({hash, v: recoveryId, r, s});
 		},
 	};
 	return engine;

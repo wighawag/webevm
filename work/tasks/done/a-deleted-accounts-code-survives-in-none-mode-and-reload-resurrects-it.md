@@ -45,3 +45,7 @@ Decide and implement the honest resolution: either deletion removes the code in 
 > Weigh the three resolutions rather than taking the first that passes. Removing the code on delete aligns the modes; making `dumpState` omit code for an absent account fixes the artifact; making `loadState` stop minting accounts from bare code entries is the only one that also protects a dump this node did not produce.
 >
 > Compare dump output STRUCTURALLY, never byte for byte: key order follows write order, and revm's account changes arrive sorted by address while ethereumjs writes in touch order.
+
+## Done, 2026-12-27
+
+The code goes with the account on every engine, and `loadState` believes the accounts. The alternatives that were weighed, and what happens to chains saved before, are in `docs/adr/0026-an-accounts-code-goes-with-it.md`; ADR 0007 has a dated amendment. The round trip, on the three engines and with state roots, is in `packages/webevm/test/left-code.spec.ts`.

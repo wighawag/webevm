@@ -13,6 +13,4 @@
 
 `dumpState` with `stateHistory` has two more fields for each block (`history[].transactions`, and `history[].engine`). A dump of an older webevm loads as before, and an older webevm loads a new one.
 
-An `eth_call` at a past block no longer gives another answer than that block did for a contract that was destroyed since (default engine), or for an account whose EIP-7702 delegation was removed, once the state was loaded or reverted (evm2 and revm).
-
 webevm-node's log says "for a reason that was not found" where it said "but not when run again", which was wrong when the second run failed for another reason.
