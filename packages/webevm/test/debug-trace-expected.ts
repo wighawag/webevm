@@ -99,6 +99,19 @@ export function assertDebugTrace(r: any, engine: string): void {
 			},
 		],
 	});
+	for (const [recording, steps] of [
+		[windows.callsRecording, 19],
+		[windows.loopRecording, windows.loop.count],
+	]) {
+		expect(recording).toMatchObject({
+			steps,
+			format: 7,
+			failed: true,
+			isAlone: true,
+			same: true,
+		});
+	}
+	expect(windows.loopRecording.bytesPerStep).toBeLessThan(40);
 	expect(windows.callsOutline.frames[1]).not.toHaveProperty('error');
 	expect(windows.past).toEqual([]);
 	expect(windows.limited).toBe(3);
@@ -114,7 +127,7 @@ export function assertDebugTrace(r: any, engine: string): void {
 		noHistoryCall: 'no error',
 		noOption: expect.stringMatching(/^-32601 .*needs the debugTrace option/),
 		javascript: expect.stringMatching(
-			/^-32602 .*Use callTracer, prestateTracer, webevmOutlineTracer/,
+			/^-32602 .*Use callTracer, prestateTracer, webevmOutlineTracer, webevmRecordingTracer/,
 		),
 		inherited: expect.stringMatching(/^-32602 /),
 		limit: expect.stringMatching(/^-32602 .*limit must be a whole number/),

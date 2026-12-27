@@ -44,6 +44,7 @@ import {
 	type TraceOptions,
 	type TraceVisitor,
 	type WasmSource,
+	type Evm,
 } from 'evm-wasm-loader';
 import {OPCODES} from './opcodes.js';
 import {SimpleStateManagerStore} from './revm-state-store.js';
@@ -385,6 +386,8 @@ interface Tracer {
 			/** Its input. */
 			data: Uint8Array;
 			reads: RecordingStore;
+			/** Of the recording: evm2-wasm's `outcomeFormatVersion`. */
+			format: number;
 		},
 		count: Count,
 	): unknown;
@@ -802,12 +805,49 @@ function prestateTracer(c: NonNullable<TraceConfig['tracerConfig']>): Tracer {
 	};
 }
 
+/** What {@link recordingTracer} answers. Not stable: {@link RecordingTrace.format} says what it is. */
+export interface RecordingTrace {
+	gas: number;
+	failed: boolean;
+	returnValue: string;
+	/** How many steps ran. */
+	steps: number;
+	/** evm2-wasm's number for the format of `events` (its `outcomeFormatVersion`). */
+	format: number;
+	/** evm2-wasm's recording, which its `readTrace` reads. In hex when webevm-node sends it. */
+	events: Uint8Array;
+}
+
+/** evm2-wasm's recording as it is: every step, in about 15 bytes each. */
+function recordingTracer(): Tracer {
+	return {
+		next: {offset: 0, limit: 1000},
+		record: {
+			steps: {},
+			stack: true,
+			memory: true,
+			storage: true,
+			returnData: true,
+			data: true,
+			logs: true,
+		},
+		result: ({outcome, trace, format}): RecordingTrace => ({
+			...summary(outcome),
+			steps: trace.steps,
+			format,
+			// alone in its buffer, which a Worker sends whole
+			events: trace.events.slice(),
+		}),
+	};
+}
+
 const TRACERS: Readonly<
 	Record<string, (c: NonNullable<TraceConfig['tracerConfig']>) => Tracer>
 > = {
 	callTracer,
 	prestateTracer,
 	webevmOutlineTracer: outlineTracer,
+	webevmRecordingTracer: recordingTracer,
 };
 
 function tracerOf(config: unknown): Tracer {
@@ -992,7 +1032,7 @@ export async function debugTracer(
 	/** Runs `run`, recorded for `tracer`, and what it makes of it. */
 	function traced(
 		tracer: Tracer,
-		{reads}: {reads: RecordingStore},
+		{reads, evm}: {reads: RecordingStore; evm: Evm},
 		run: (record: Pick<ExecuteOptions, 'recordTrace'>) => Outcome,
 		about: {gasLimit: bigint; firstLog: number; data: Uint8Array},
 		check: (outcome: Outcome) => void,
@@ -1007,7 +1047,7 @@ export async function debugTracer(
 		const trace = outcome.recordedTrace!;
 		if (trace.truncated) throw tooLarge(tracer.next);
 		return tracer.result(
-			{outcome, trace, reads, ...about},
+			{outcome, trace, reads, format: evm.outcomeFormatVersion, ...about},
 			itemCounter(maxItems, tracer.next),
 		);
 	}

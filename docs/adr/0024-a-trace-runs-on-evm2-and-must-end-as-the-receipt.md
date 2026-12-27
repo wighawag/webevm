@@ -29,6 +29,8 @@ That engine cannot be watched safely: its `step` event throws from inside its ow
 
 **`offset`, and `webevmOutlineTracer`, are ours.** A tab cannot hold a million steps in geth's format, and does not need to: running it again is faster than reading it. So a debugger asks for the calls and the jumps, then for windows. The tracer's name says whose it is, and its format may change until a debugger uses it.
 
+**`webevmRecordingTracer` gives evm2-wasm's recording as it is**, about 15 bytes a step where geth's format takes kilobytes, so a debugger that needs every step can have them: `solidity-debug-wasm` does. `format` is evm2-wasm's number for it, since it is not ours to keep stable.
+
 **A function that gives the tracer, not the tracer**, unlike `consoleLog`: evm2 is half a megabyte compressed, and nobody should load it before they trace. It is loaded before the request takes its turn in the queue, so a slow download stops no block.
 
 ## Considered options
