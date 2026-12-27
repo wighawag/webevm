@@ -941,9 +941,8 @@ export async function runRevmStoreCodeWriteChecks() {
 	out.missingCodeRecord = taken()?.code;
 	out.missingCodeWrote = bytesToHex(codeMap().get(C)!) === CODE_1;
 
-	// 6. REMOVED, THEN CREATED AGAIN WITH THE SAME CODE: the removal leaves the code
-	//    in the map (as upstream does), the account is gone, so the code is written
-	//    again and recorded: this route is a creation, not a call.
+	// 6. REMOVED, THEN CREATED AGAIN WITH THE SAME CODE: the removal takes the code with
+	//    the account (ADR 0026), so the code is written again and recorded, as a creation.
 	store.beginExecution();
 	store.clearStorage(bytes20(B));
 	store.removeAccount(bytes20(B));

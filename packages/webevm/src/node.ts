@@ -37,6 +37,8 @@
  * `docs/adr/0012-one-request-at-a-time-the-node-serialises-its-whole-public-surface.md`.
  */
 import {createVM, type VM} from '@ethereumjs/vm';
+import {EngineFailure} from './engine-failure.js';
+import {pointEvaluation} from './kzg.js';
 import {DerivedStateTrie} from './derived-trie.js';
 import {
 	OverlayStorageStateManager,
@@ -639,13 +641,21 @@ function freshLogTip(old: string): string {
 	return hex(keccak_256(concatBytes(hexToBytes(old), random)));
 }
 
+/** What becomes of code whose account is gone, or has none: see `loadState` and ADR 0026. */
+type LeftCode = 'dropped' | 'kept' | 'given back';
+
+/** Whether `code` was left behind by its `account`: it is gone, or says it has none. */
+const isLeft = (account: Account | undefined, code: string): boolean =>
+	account === undefined || (code !== '0x' && !account.isContract());
+
 /** The refusal a log that cannot be replayed exactly gets (ADR 0019). */
 function refuseReplay(detail: string): Error {
 	return new Error(
 		`webevm: refusing to load the saved chain: ${detail}. ` +
 			`Replaying it would serve a different chain than the one saved, so the node does not start. ` +
-			`Nothing was written: the saved base dump and log are as they were. Load them with the webevm version and options that wrote them, ` +
-			`or discard the saved chain (\`clear()\` on the IndexedDB adapter) to start a new one.`,
+			`Nothing was written, and nothing is lost: the saved base dump and log are as they were. ` +
+			`If the node was created with other options than the chain was saved with, load it with those. Otherwise keep it, since a later webevm may open it: ` +
+			`give the adapter another name to start a new chain beside it, or discard this one (\`clear()\` on the IndexedDB adapter).`,
 	);
 }
 
@@ -1014,8 +1024,13 @@ export async function createNodeWithInternals(
 	 * suspended: every level it opens is reverted, so recording there is wasted
 	 * work. A cost rule; see `withChangeSetsSuspended` in ./state-manager.ts.
 	 */
-	function pureRead<T>(read: () => Promise<T>): Promise<T> {
-		return changeSets ? changeSets.withChangeSetsSuspended(read) : read();
+	async function pureRead<T>(read: () => Promise<T>): Promise<T> {
+		const depth = sm.depth;
+		try {
+			return await sm.withChangeSetsSuspended(read);
+		} finally {
+			sm.revertTo(depth);
+		}
 	}
 
 	/**
@@ -1302,6 +1317,7 @@ export async function createNodeWithInternals(
 		common,
 		stateManager: sm,
 		blockchain: mockBlockchain,
+		evmOpts: {customPrecompiles: [pointEvaluation(common)]},
 	});
 
 	// THE ENGINE: what `eth_call` / `eth_estimateGas` / `eth_fillTransaction` read
@@ -1782,23 +1798,68 @@ export async function createNodeWithInternals(
 		};
 	}
 
-	/** Hand a transaction the node has admitted to the engine. */
+	/**
+	 * Something broke that says nothing about the request: the engine threw
+	 * ({@link EngineFailure}), or a read of the state did. Not a revert, and said so: a
+	 * contract that reverts is an answer, and this is none.
+	 */
+	class Broken extends RpcError {
+		constructor(what: string, error: unknown, on = engine.id) {
+			const message = String((error as Error)?.message ?? error).replace(
+				/\.$/,
+				'',
+			);
+			super(
+				-32000,
+				`the engine (${on}) failed on ${what}: ${message}. This is not a revert, and nothing it wrote was kept.`,
+			);
+			this.cause = error;
+		}
+	}
+
+	/**
+	 * Hand a transaction the node has admitted to the engine. IT RUNS WHOLE OR NOT AT ALL
+	 * (ADR 0025): when the engine throws, what it wrote is undone and what it left open is
+	 * closed. In a block that costs a record of the changes; above a checkpoint, which only
+	 * a read does, a level of its own.
+	 */
 	async function transact(
 		submitted: SubmittedTx,
 		block: Block,
 		recordCallsTo?: Address,
 	): Promise<TransactionResult> {
 		const {tx, sender} = submitted;
-		const fromContract = (await sm.getAccount(sender))?.isContract();
-		return engine.transact({
-			tx,
-			sender,
-			block,
-			...(recordCallsTo === undefined ? {} : {recordCallsTo}),
-			...(fromContract && isImpersonated(submitted)
-				? {allowContractSender: true}
-				: {}),
-		});
+		const {depth} = sm;
+		const undo = depth === 1 ? sm.openUndo() : undefined;
+		let isRefusal = false;
+		try {
+			if (!undo) await sm.checkpoint();
+			const fromContract = (await sm.getAccount(sender))?.isContract();
+			const running = sm.depth;
+			let result: TransactionResult;
+			try {
+				result = await engine.transact({
+					tx,
+					sender,
+					block,
+					...(recordCallsTo === undefined ? {} : {recordCallsTo}),
+					...(fromContract && isImpersonated(submitted)
+						? {allowContractSender: true}
+						: {}),
+				});
+			} catch (e) {
+				// An engine throws to refuse a transaction too, before it runs it.
+				isRefusal = !(e instanceof EngineFailure) && sm.depth === running;
+				throw e;
+			}
+			if (undo) undo.keep();
+			else await sm.commit();
+			return result;
+		} catch (e) {
+			if (undo) undo.undo();
+			else sm.revertTo(depth);
+			throw isRefusal ? e : new Broken(`transaction ${txHashOf(tx)}`, e);
+		}
 	}
 
 	/** When the interval timer fires next, in milliseconds. */
@@ -1868,14 +1929,22 @@ export async function createNodeWithInternals(
 	 *
 	 * A transaction that cannot run fails the whole block, and the caller hears why.
 	 * With `asQueue` there is no such caller: it is left out, and waits when an
-	 * earlier nonce of its sender may still come.
+	 * earlier nonce of its sender may still come. When the ENGINE fails, the block is taken
+	 * back whole, and `fromQueue` puts the others back in the queue (ADR 0025).
 	 */
 	async function executeAndMine(
 		submitted: SubmittedTx[],
 		{
 			replay,
 			asQueue = false,
-		}: {replay?: PersistedBlockRecord; asQueue?: boolean} = {},
+			fromQueue = false,
+			replaces,
+		}: {
+			replay?: PersistedBlockRecord;
+			asQueue?: boolean;
+			fromQueue?: boolean;
+			replaces?: {by: SubmittedTx; one: SubmittedTx};
+		} = {},
 	): Promise<{blockNumber: number; blockHash: string; txHashes: string[]}> {
 		// The store's base dump, if it is owed, goes first: it is the state this
 		// block is mined on, and its record follows it in the log.
@@ -1916,6 +1985,14 @@ export async function createNodeWithInternals(
 			changeSets!.replaceChangeSet(beforehand);
 		};
 
+		// UNTIL THE BLOCK IS WHOLE, IT CAN BE TAKEN BACK: the state, and what is indexed as
+		// its transactions run. That is for an engine that failed (below).
+		const undo = sm.openUndo();
+		const replaced = new Map<
+			string,
+			[SerializedReceipt | undefined, SerializedTx | undefined]
+		>();
+
 		// Whether a transaction of this batch reached the engine, which may have
 		// committed state: a batch that fails after that leaves a change no record
 		// describes, and the persistence log must then compact (ADR 0019).
@@ -1924,9 +2001,11 @@ export async function createNodeWithInternals(
 		let committed: SubmittedTx | undefined;
 		/** The transactions the block has. */
 		const txs: SubmittedTx[] = [];
+		/** The one that runs, when not `asQueue`. */
+		let current: SubmittedTx | undefined;
 		try {
-			const execute = async (current: SubmittedTx) => {
-				const {tx, raw, sender} = current;
+			const execute = async (one: SubmittedTx) => {
+				const {tx, raw, sender} = one;
 				// THE MINING PATH GOES THROUGH THE ENGINE. What comes back is the neutral
 				// `TransactionResult` — everything a receipt needs from an EVM and nothing
 				// else — so every line below is the NODE's own half: the block it landed in,
@@ -1943,10 +2022,15 @@ export async function createNodeWithInternals(
 				// installed one happens to speak. Nothing has been committed for this
 				// transaction when it throws: no receipt is built, no log is recorded, and
 				// the block below is never stored.
-				if (!asQueue) await refuseIfSenderCannotSend(current);
+				if (!asQueue)
+					await refuseIfSenderCannotSend(one).catch((e: unknown) => {
+						throw e instanceof RpcError
+							? e
+							: new Broken(`transaction ${txHashOf(tx)}`, e);
+					});
 				executed = true;
-				const res = await transact(current, block, consoleAddress);
-				committed = current;
+				const res = await transact(one, block, consoleAddress);
+				committed = one;
 				cumulativeGasUsed += res.gasUsed;
 				const h = txHashOf(tx);
 				if (consoleAddress !== undefined)
@@ -1989,36 +2073,83 @@ export async function createNodeWithInternals(
 					logs: rcptLogs,
 					logsBloom: hex(res.logsBloom),
 				};
+				if (!replaced.has(h))
+					replaced.set(h, [receipts.get(h), transactions.get(h)]);
 				receipts.set(h, receipt);
 
 				const stx: SerializedTx = {
-					...describe(current),
+					...describe(one),
 					blockNumber,
 					blockHash,
 					transactionIndex: txIndex,
 				};
 				transactions.set(h, stx);
 				txHashes.push(h);
-				txs.push(current);
+				txs.push(one);
 				txIndex++;
 			};
 			if (asQueue)
 				pending.unshift(
 					...(await runQueued(submitted, execute, (one, error) => {
+						refusals.set(one, error);
 						// Its writes are in the state already: the block cannot go on without it.
 						if (committed === one) throw error;
-						refusals.set(one, error);
 						console.warn(
 							`webevm: the queued transaction ${txHashOf(one.tx)} cannot be mined and is dropped: ${(error as Error).message}`,
 						);
 					})),
 				);
-			else for (const one of submitted) await execute(one);
+			else for (current of submitted) await execute(current);
 		} catch (e) {
-			if (executed && !replay) compactionNeeded = true;
+			// A queue leaves out what is refused, so what comes from one is never a refusal.
+			// Nor is what comes after the engine ran it, when its answer is not usable.
+			const isOver = current !== undefined && committed === current;
+			if (e instanceof Broken || asQueue || isOver) {
+				undo.undo();
+				for (const [h, [receipt, tx]] of replaced) {
+					if (receipt) receipts.set(h, receipt);
+					else receipts.delete(h);
+					if (tx) transactions.set(h, tx);
+					else transactions.delete(h);
+				}
+				if (fromQueue) {
+					// This one is not tried again: it would fail every block it is in. If it had
+					// taken the place of one that waited, that one has it back.
+					const back = replaces?.by === current ? replaces?.one : undefined;
+					// Without that, those of its sender that come after it go too: their nonce now
+					// never comes, so they would be refused, and the block with them. (A queue on a
+					// timer lets them wait.)
+					const isOut = (one: SubmittedTx) =>
+						one === current ||
+						refusals.has(one) ||
+						(current !== undefined &&
+							!back &&
+							one.sender.equals(current.sender) &&
+							one.tx.nonce > current.tx.nonce);
+					const others = submitted.filter((one) => !isOut(one));
+					const after = submitted.length - others.length - 1;
+					pending.unshift(
+						...submitted
+							.map((one) => (one === current && back ? back : one))
+							.filter((one) => !isOut(one)),
+					);
+					if (current !== undefined)
+						(e as Error).message +=
+							(back
+								? ' The transaction is dropped, and the one it replaced waits again.'
+								: ` The transaction is dropped${after > 0 ? `, with the ${after} that its sender sent after it` : ''}, and its nonce can be used again.`) +
+							(others.length > 0 ? ' The others wait for the next block.' : '');
+				}
+			} else {
+				undo.keep();
+				if (executed && !replay) compactionNeeded = true;
+			}
 			putBack();
-			throw e;
+			throw asQueue && !(e instanceof RpcError)
+				? new Broken('this block', e)
+				: e;
 		}
+		undo.keep();
 		putBack();
 
 		allLogs.push(...blockLogs);
@@ -2040,7 +2171,7 @@ export async function createNodeWithInternals(
 				headBlockChangeSet,
 				transactionChanges ?? headBlockChangeSet,
 				stateHistoryBlocks,
-				replay && (replay.engine !== engine.id || gaveCodeBack)
+				replay && (replay.engine !== engine.id || sm.hasLeftCode)
 					? undefined
 					: engine.id,
 			);
@@ -2070,6 +2201,7 @@ export async function createNodeWithInternals(
 				outcome: receiptsDigest(txHashes.map((h) => receipts.get(h)!)),
 				stateRoot: stored.header.stateRoot,
 				engine: engine.id,
+				leavesNoCode: true,
 			});
 		}
 		// console.log entries: the block is stored, so they may name it; in
@@ -2132,9 +2264,13 @@ export async function createNodeWithInternals(
 	 * so one that cannot run must not cost the others their block. Under manual mining
 	 * the caller of `mine()` queued them, and hears of the first that cannot run.
 	 */
-	async function mineBlock() {
+	async function mineBlock(replaces?: {by: SubmittedTx; one: SubmittedTx}) {
 		const batch = pending.splice(0, pending.length);
-		return executeAndMine(batch, {asQueue: miningConfig.type === 'interval'});
+		return executeAndMine(batch, {
+			asQueue: miningConfig.type === 'interval',
+			fromQueue: true,
+			replaces,
+		});
 	}
 
 	/**
@@ -2163,6 +2299,7 @@ export async function createNodeWithInternals(
 	): Promise<T> {
 		const block = nextBlock();
 		let couldRun: boolean | undefined;
+		const {depth} = sm;
 		await sm.checkpoint();
 		try {
 			await runQueued(
@@ -2181,7 +2318,7 @@ export async function createNodeWithInternals(
 			);
 			return await read(block, couldRun);
 		} finally {
-			await sm.revert();
+			sm.revertTo(depth);
 		}
 	}
 
@@ -2707,7 +2844,22 @@ export async function createNodeWithInternals(
 			pending.splice(0, pending.length, ...queued);
 			if (sync) {
 				refusals.delete(submitted); // from a block an `evm_revert` took back
-				await mineBlock();
+				try {
+					await mineBlock(
+						first === undefined || again
+							? undefined
+							: {by: submitted, one: first},
+					);
+				} catch (e) {
+					// Another one failed the block, and those that wait are back in the queue.
+					// This call did not send its own: what waited before it still waits.
+					const waits = pending.indexOf(submitted);
+					if (waits !== -1)
+						pending.splice(waits, 1, ...(first === undefined ? [] : [first]));
+					else if (first !== undefined && !again && refusals.has(submitted))
+						pending.unshift(first);
+					throw e;
+				}
 				// Interval mining leaves out what cannot run, and this caller hears why.
 				if (refusals.has(submitted)) {
 					// The one it replaced was accepted: it is for the next block to judge.
@@ -3009,8 +3161,12 @@ export async function createNodeWithInternals(
 	}
 
 	/** The code at `k`, empty if none: see {@link historicalValue}. */
-	function codeAt(k: number, address: Address): Promise<Uint8Array> {
+	async function codeAt(k: number, address: Address): Promise<Uint8Array> {
 		const key = address.toString();
+		// Its account says whether it had any: a save of 0.18 may hold code it had lost.
+		const account = await accountAt(k, address);
+		if (account === undefined || !account.isContract())
+			return new Uint8Array(0);
 		return historicalValue(
 			k,
 			(cs) =>
@@ -3465,12 +3621,13 @@ export async function createNodeWithInternals(
 		read: () => Promise<T>,
 	): Promise<T> {
 		if (entries.length === 0) return read();
+		const {depth} = sm;
 		await sm.checkpoint();
 		try {
 			for (const e of entries) await applyStateEntry(e);
 			return await read();
 		} finally {
-			await sm.revert();
+			sm.revertTo(depth);
 		}
 	}
 
@@ -3488,9 +3645,7 @@ export async function createNodeWithInternals(
 	 *     is K's own), and `balance` / `nonce` are a read-modify-write on top.
 	 *  3. STORAGE: a clear, then the slots.
 	 *  4. ABSENT LAST: `deleteAccount`, since `putCode` creates an account. It
-	 *     clears the storage too, and leaves the code, as it did when the account
-	 *     went: code set since is undone by step 1, and code that a destroyed
-	 *     contract had left is what the default engine still ran.
+	 *     clears the storage and the code too.
 	 */
 	async function applyStateEntry(e: StateEntry): Promise<void> {
 		if (e.code !== undefined) await sm.putCode(e.address, e.code);
@@ -3568,6 +3723,13 @@ export async function createNodeWithInternals(
 				? hexToBytes(params.input)
 				: new Uint8Array();
 		const value = params.value ? BigInt(params.value) : 0n;
+		// A bad request, and said before an engine sees it: one would throw, which reads as a
+		// failure of its own (ADR 0025), and the others would run it.
+		if (value < 0n)
+			throw new RpcError(
+				-32602,
+				`value field cannot be negative, received ${value}`,
+			);
 		// THE DEFAULT READ BUDGET IS A CONSTANT, DELIBERATELY NOT `blockGasLimit`.
 		// They are the same number by default (30,000,000) and it would be easy to
 		// read the second off the first, but they answer different questions and are
@@ -3599,9 +3761,14 @@ export async function createNodeWithInternals(
 		const intrinsic = intrinsicGasOf(data, to === undefined, common);
 		refuseReadBelowTheFloor(gasLimit + intrinsic, data);
 		const request = {from, to, data, value, gasLimit, block};
-		const result = await engine.call(
-			recordCallsTo === undefined ? request : {...request, recordCallsTo},
-		);
+		let result: ReadCallResult;
+		try {
+			result = await engine.call(
+				recordCallsTo === undefined ? request : {...request, recordCallsTo},
+			);
+		} catch (e) {
+			throw e instanceof RpcError ? e : new Broken('this call', e);
+		}
 		if (!explained || result.error === undefined || !failureTracer)
 			return result;
 		// RUN AGAIN, HERE: the state is still the one the read saw (a past block's, the
@@ -3685,6 +3852,7 @@ export async function createNodeWithInternals(
 				);
 			return v === '0x' ? 0n : BigInt(v);
 		};
+		const {depth} = sm;
 		await sm.checkpoint();
 		try {
 			for (const entry of list) {
@@ -3746,7 +3914,7 @@ export async function createNodeWithInternals(
 			}
 			return await read();
 		} finally {
-			await sm.revert();
+			sm.revertTo(depth);
 		}
 	}
 
@@ -4151,17 +4319,14 @@ export async function createNodeWithInternals(
 		noBlockHash: hexToBytes(
 			minedBy === ETHEREUMJS_ENGINE_ID ? head : ZERO_HASH,
 		),
-		runsLeftCode: minedBy === ETHEREUMJS_ENGINE_ID,
 	});
 	/** Runs `trace` where all it writes is undone. */
 	const undone = <T>(trace: () => Promise<T>) =>
 		pureRead(async () => {
 			await sm.checkpoint();
-			try {
-				return await trace();
-			} finally {
-				await sm.revert();
-			}
+			return trace();
+		}).catch((e: unknown) => {
+			throw e instanceof RpcError ? e : new Broken('this trace', e, 'evm2');
 		});
 
 	/**
@@ -4221,7 +4386,7 @@ export async function createNodeWithInternals(
 		if (minedBy === undefined)
 			throw new RpcError(
 				-32000,
-				`${method}: block ${number} was replayed when the chain was reopened, on another engine or on a state that was not quite the one it was mined on, so what its transactions saw is not known.`,
+				`${method}: block ${number} was replayed when the chain was reopened, on another engine or as an older webevm mined it, so what its transactions saw is not known.`,
 			);
 		const later = sealed.slice(position + 1);
 		if (later.some((r) => r.number <= number))
@@ -5103,9 +5268,29 @@ export async function createNodeWithInternals(
 		historyFloor = kept.length > 0 ? kept[0].number - 1 : latestNumber;
 	}
 
-	/** The state loaded last gave an account its code back: see the end of `loadState`. */
-	let gaveCodeBack = false;
-	async function loadState(state: SerializedState): Promise<void> {
+	/**
+	 * What becomes of the code a load found without its account (ADR 0026). AFTER the
+	 * history is there, so that it is recorded as a change made since the head, as a cheat
+	 * is: a past block is read, and traced, as it was.
+	 */
+	async function settleLeftCode(leftCode: LeftCode): Promise<void> {
+		if (leftCode === 'dropped') sm.dropLeftCode();
+		if (leftCode !== 'given back') return;
+		const [codes, accounts] = [sm.codeStack[0], sm.accountStack[0]];
+		for (const [key, code] of [...codes])
+			if (isLeft(accounts.get(key), hex(code)))
+				await sm.putCode(createAddressFromString(key), code);
+	}
+
+	/**
+	 * `leftCode` says what becomes of code whose account is gone or has none, which webevm
+	 * 0.18 or before left in its saves (ADR 0026). The accounts are the truth, so it is
+	 * dropped. Only a log it wrote after such a save needs it: see `restoreFromLog`.
+	 */
+	async function loadState(
+		state: SerializedState,
+		leftCode: LeftCode = 'dropped',
+	): Promise<void> {
 		// THE FORK IS PART OF THE CHAIN, so a dump from another one is REFUSED, before
 		// anything is written. A block's hash covers the header fields its fork
 		// defines (Prague adds `requestsHash`), and the headers below are rebuilt
@@ -5139,18 +5324,15 @@ export async function createNodeWithInternals(
 			const acc = createAccountFromRLP(hexToBytes(accHex));
 			await sm.putAccount(createAddressFromString(addr), acc);
 		}
-		// Code whose account is gone or has none: a contract that was destroyed, or a delegation
-		// that was removed. A load gives the account its code back (below).
-		const leftCode: Address[] = [];
+		// Kept while it loads, whatever becomes of it (below).
+		sm.leavesCode = false;
+		sm.hasLeftCode = false;
 		for (const [addr, c] of Object.entries(state.code)) {
 			const address = createAddressFromString(addr);
-			const account = await sm.getAccount(address);
-			if (account && (c === '0x' || account.isContract()))
-				await sm.putCode(address, hexToBytes(c));
-			else {
+			if (isLeft(await sm.getAccount(address), c)) {
 				sm.setCodeAt(address.toString(), hexToBytes(c));
-				leftCode.push(address);
-			}
+				sm.hasLeftCode = true;
+			} else await sm.putCode(address, hexToBytes(c));
 		}
 		for (const [addr, slots] of Object.entries(state.storage)) {
 			for (const [slot, val] of Object.entries(slots)) {
@@ -5218,12 +5400,7 @@ export async function createNodeWithInternals(
 		historyFloor = latestNumber;
 		if (stateHistoryBlocks !== undefined && state.history !== undefined)
 			loadHistory(state.history, stateHistoryBlocks);
-		// An account that left its code gets it back, as it always did: chains were saved that
-		// went on from there, and must replay the same. But it is a change made NOW, recorded
-		// as a cheat is, so that a trace of an earlier block runs without it.
-		gaveCodeBack = leftCode.length > 0;
-		for (const address of leftCode)
-			await sm.putCode(address, await sm.getCode(address));
+		await settleLeftCode(leftCode);
 		// ...and the derived trie described that replaced state too. It is REBUILT
 		// from the loaded flat state, once, exactly as at construction: the dump
 		// carries no trie (it never has to: the flat state determines it), and a
@@ -5321,13 +5498,6 @@ export async function createNodeWithInternals(
 		return numHex(id);
 	}
 
-	/** Puts an open record back after a load, under what the load itself changed. */
-	function reopen(record: SerializedHistoryBlock): void {
-		const open = deserializeChangeSet(record);
-		mergeChangeSetOlderWins(open, changeSets!.takeChangeSet()!);
-		sm.replaceChangeSet(open);
-	}
-
 	async function revertToSnapshot(id: bigint): Promise<boolean> {
 		const snapshot = snapshots.get(id);
 		if (snapshot === undefined) return false;
@@ -5340,7 +5510,8 @@ export async function createNodeWithInternals(
 		sealed.length = 0;
 		sealed.push(...snapshot.sealed.map(deserializeSealed));
 		historyFloor = snapshot.historyFloor;
-		if (snapshot.open !== undefined) reopen(snapshot.open);
+		if (snapshot.open !== undefined)
+			sm.replaceChangeSet(deserializeChangeSet(snapshot.open));
 		headBlockChangeSet =
 			snapshot.headBlock && deserializeChangeSet(snapshot.headBlock);
 		pending.splice(0, pending.length, ...snapshot.pending);
@@ -5406,11 +5577,111 @@ export async function createNodeWithInternals(
 		// The base dump IS the state: what this node built at genesis from its own
 		// options goes first, so an account the saved chain never had cannot
 		// survive into it (a load alone writes over and removes nothing).
+		//
+		const {base, covers} = saved;
+		const next = records.filter((r) => covers !== undefined && r.seq > covers);
+		const holdsLeftCode = Object.entries(base.code).some(([address, code]) => {
+			const account = base.accounts[address];
+			return isLeft(
+				account === undefined
+					? undefined
+					: createAccountFromRLP(hexToBytes(account)),
+				code,
+			);
+		});
+		const blocks = next.filter((r) => r.kind === 'block');
+		const rooted = blocks.findLast((r) => r.stateRoot !== ZERO_ROOT);
+		/** Reads it all. What refuses it, or the state root it has where `rooted` is. */
+		const read = (leftCode: LeftCode, wantsRoot = false) =>
+			replayLog(
+				base,
+				covers,
+				records,
+				lastSeq,
+				leftCode,
+				wantsRoot ? rooted : undefined,
+			).then(
+				(root) => ({root, refusal: undefined}),
+				(refusal: unknown) => ({root: undefined, refusal}),
+			);
+		const orRefused = async (...readings: LeftCode[]) => {
+			let first: unknown;
+			for (const leftCode of readings) {
+				const {refusal} = await read(leftCode);
+				if (refusal === undefined) return;
+				first ??= refusal;
+			}
+			throw first;
+		};
+		if (next.length === 0 || next[next.length - 1].leavesNoCode)
+			await orRefused('dropped');
+		else if (!holdsLeftCode) await orRefused('kept', 'dropped');
+		else {
+			// A LOG THAT 0.18 OR BEFORE WROTE LAST, WITH LEFT CODE (ADR 0026). That version reads
+			// it by giving the code back to its account, and may have gone on from there. Or the
+			// log was not reopened since, and it is what was mined that replays: with the code
+			// left where it was, and the accounts as they were. Often only one of them holds.
+			const mined = await read('kept', true);
+			const reopened = await read('given back', true);
+			const tell = (how: string) =>
+				console.warn(
+					'webevm: the saved chain was written by webevm 0.18 or before, and can be read in two ways: ' +
+						'a contract that was destroyed, or an EIP-7702 delegation that was removed, is there again or not. ' +
+						`It is opened ${how}. See ADR 0026.`,
+				);
+			// Another engine, or roots from some block on, is another visit.
+			const wasReopened =
+				new Set(blocks.map((r) => `${r.engine} ${r.stateRoot === ZERO_ROOT}`))
+					.size > 1;
+			if (reopened.refusal !== undefined) {
+				await orRefused('kept', 'dropped').catch(() => {
+					throw reopened.refusal;
+				});
+				if (wasReopened)
+					tell('as it was mined, without it, since the other way is refused');
+			} else if (mined.refusal === undefined) {
+				// Both do. If there is no sign of another visit, a state root says which it was.
+				// It never refuses the chain.
+				const root = rooted?.stateRoot;
+				const isKnown = root !== undefined && reopened.root === root;
+				if (!wasReopened && !isKnown) {
+					if (root !== undefined && mined.root === root)
+						await orRefused('kept');
+					else
+						tell('as the version that wrote it opens it, with it there again');
+				}
+			} else if (!wasReopened && blocks.some((r) => r.engine !== engine.id))
+				// Another engine may refuse what was mined for its own reasons.
+				tell(
+					'as the version that wrote it opens it, with it there again, since the other way is refused on this engine',
+				);
+		}
+		// From here on it is as this version leaves it. A store that held such code is written
+		// anew before the next change, now that the chain has opened, so that no record of this
+		// version ever follows it.
+		if (holdsLeftCode || sm.hasLeftCode) baseOwed = true;
+		sm.dropLeftCode();
+	}
+
+	/**
+	 * One reading of a saved log, from its base dump. Throws when it is not the chain saved.
+	 * Gives the state root after `rooted`.
+	 */
+	async function replayLog(
+		base: SerializedState,
+		covers: number | undefined,
+		records: readonly PersistedLogRecord[],
+		lastSeq: number,
+		leftCode: LeftCode,
+		rooted: PersistedLogRecord | undefined,
+	): Promise<string | undefined> {
+		let root: string | undefined;
+		recordsSinceCompaction = 0;
 		sm.clearState();
-		await loadState(saved.base);
+		await loadState(base, 'kept');
 		// The history the base dump folded, put back apart (see `dumpForLog`).
-		if (stateHistoryBlocks !== undefined && saved.base.unfolded !== undefined) {
-			const {head, open} = saved.base.unfolded;
+		if (stateHistoryBlocks !== undefined && base.unfolded !== undefined) {
+			const {head, open} = base.unfolded;
 			const last = sealed[sealed.length - 1];
 			if (
 				head !== undefined &&
@@ -5418,17 +5689,18 @@ export async function createNodeWithInternals(
 				last.number === head.number
 			)
 				sealed[sealed.length - 1] = deserializeSealed(head);
-			reopen(open);
+			sm.replaceChangeSet(deserializeChangeSet(open));
 		}
-		if (saved.covers === undefined) {
+		await settleLeftCode(leftCode);
+		if (covers === undefined) {
 			logSeq = lastSeq;
 			baseOwed = true;
 			return;
 		}
-		logSeq = saved.covers;
-		logTip = saved.base.logTip ?? ZERO_HASH;
+		logSeq = covers;
+		logTip = base.logTip ?? ZERO_HASH;
 		for (const r of records) {
-			if (r.seq <= saved.covers) continue;
+			if (r.seq <= covers) continue;
 			if (r.format !== PERSISTED_LOG_FORMAT)
 				throw refuseReplay(
 					`record ${r.seq} has format ${JSON.stringify(r.format)}, and this webevm reads format ${PERSISTED_LOG_FORMAT} only`,
@@ -5441,8 +5713,14 @@ export async function createNodeWithInternals(
 				throw refuseReplay(
 					`record ${r.seq} does not follow the record before it (two nodes wrote this store at once, or the log is damaged)`,
 				);
-			if (r.kind === 'block') await replayBlock(r);
-			else if (r.kind === 'cheat') {
+			// As the version that wrote it did, or the one that read it all since.
+			if (!r.leavesNoCode || leftCode !== 'dropped') sm.leavesCode = true;
+			else if (sm.leavesCode) sm.dropLeftCode();
+			if (r.kind === 'block') {
+				await replayBlock(r);
+				if (r === rooted)
+					root = hex((await DerivedStateTrie.build(sm, common)).root());
+			} else if (r.kind === 'cheat') {
 				if (!LOGGED_CHEATS.has(r.method))
 					throw refuseReplay(
 						`record ${r.seq} is a cheat '${r.method}', which is not a state cheat this webevm logs`,
@@ -5462,6 +5740,7 @@ export async function createNodeWithInternals(
 			logTip = recordDigest(r);
 			recordsSinceCompaction++;
 		}
+		return root;
 	}
 
 	/**
@@ -5660,7 +5939,11 @@ export async function createNodeWithInternals(
 	 * other reader of it (`loadState`, the adapter's `load()`) is right as before.
 	 */
 	async function dumpForLog(): Promise<SerializedState> {
-		const state: SerializedState = {...(await dumpState()), logTip};
+		const state: SerializedState = {
+			...(await dumpState()),
+			logTip,
+			leavesNoCode: true,
+		};
 		if (stateHistoryBlocks === undefined || changeSets === undefined)
 			return state;
 		const open = changeSets.peekChangeSet();
@@ -5792,7 +6075,19 @@ export async function createNodeWithInternals(
 	}
 
 	// wrap request so state-changing methods persist after mining
-	const baseRequest = request;
+	/** {@link request}, where a state cheat is written whole or not at all. */
+	async function baseRequest(args: RequestArguments): Promise<unknown> {
+		if (!LOGGED_CHEATS.has(args.method)) return request(args);
+		const undo = sm.openUndo();
+		try {
+			const out = await request(args);
+			undo.keep();
+			return out;
+		} catch (e) {
+			undo.undo();
+			throw e;
+		}
+	}
 	async function persistingRequest(args: RequestArguments): Promise<unknown> {
 		if (logAdapter !== undefined) return logged(() => loggingRequest(args));
 		const out = await baseRequest(args);
@@ -5841,15 +6136,7 @@ export async function createNodeWithInternals(
 			// has had the base dump written for nothing, which is harmless.
 			await payOwedBase();
 		}
-		let out: unknown;
-		try {
-			out = await baseRequest(args);
-		} catch (e) {
-			// Every state cheat validates before it writes, except `evm_setAccount`,
-			// which can fail on its code or storage after the account is written.
-			if (args.method === 'evm_setAccount') compactionNeeded = true;
-			throw e;
-		}
+		const out = await baseRequest(args);
 		if (cheat) {
 			pushRecord({
 				format: PERSISTED_LOG_FORMAT,
@@ -5858,6 +6145,7 @@ export async function createNodeWithInternals(
 				kind: 'cheat',
 				method: args.method,
 				params,
+				leavesNoCode: true,
 			});
 		}
 		if (

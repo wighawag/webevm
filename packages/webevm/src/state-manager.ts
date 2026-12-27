@@ -211,6 +211,8 @@ export interface StorageOverlay {
 	readonly cleared: Set<PackedAddressKey>;
 }
 
+const NO_CODE = new Uint8Array(0);
+
 function emptyOverlay(): StorageOverlay {
 	return {written: new Map(), cleared: new Set()};
 }
@@ -539,6 +541,73 @@ export class OverlayStorageStateManager extends SimpleStateManager {
 		levels[0] = changes;
 	}
 
+	/** How many levels there are, the committed state included. */
+	get depth(): number {
+		return this.accountStack.length;
+	}
+
+	/**
+	 * Drop every level above `depth`, whoever opened it. For what may have ended in the
+	 * middle: an engine that threw leaves open the levels of the frames it was in, and one
+	 * `revert()` would drop the innermost only.
+	 */
+	revertTo(depth: number): void {
+		this.accountStack.length = Math.min(this.accountStack.length, depth);
+		this.codeStack.length = Math.min(this.codeStack.length, depth);
+		this.storageOverlays.length = Math.min(this.storageOverlays.length, depth);
+		if (this.changeLevels !== undefined)
+			this.changeLevels.length = Math.min(this.changeLevels.length, depth);
+	}
+
+	/**
+	 * FROM HERE ON, WHAT IS WRITTEN CAN BE UNDONE, with no checkpoint, which copies the
+	 * accounts: a change set already says what each write replaced. One is recorded apart,
+	 * whether recording is on or not, and `keep` adds it to the open record, if there is one.
+	 * They nest. Exactly one of the two is to be called, and only with no checkpoint open at
+	 * the start.
+	 */
+	openUndo(): {keep(): void; undo(): void} {
+		if (this.accountStack.length !== 1)
+			throw new Error(
+				'webevm: an undo record was opened with a checkpoint open.',
+			);
+		const outer = this.changeLevels;
+		const record = emptyChangeSet();
+		this.changeLevels = [record];
+		return {
+			keep: () => {
+				if (outer !== undefined)
+					mergeChangeSetOlderWins((outer[0] ??= emptyChangeSet()), record);
+				this.changeLevels = outer;
+			},
+			undo: () => {
+				this.revertTo(1);
+				this.changeLevels = outer;
+				this.putBack(record);
+			},
+		};
+	}
+
+	/** Write what `record` says was there into the committed state. */
+	private putBack(record: ChangeSet): void {
+		const restore = <K, V>(map: Map<K, V>, key: K, value: V | undefined) => {
+			if (value === undefined) map.delete(key);
+			else map.set(key, value);
+		};
+		const [accounts] = this.accountStack;
+		const [code] = this.codeStack;
+		for (const [key, value] of record.accounts)
+			restore(accounts, key as `0x${string}`, value);
+		for (const [key, value] of record.code)
+			restore(code, key as `0x${string}`, value);
+		const {written} = this.storageOverlays[0];
+		for (const [address, slots] of record.storage) {
+			const now = written.get(address) ?? new Map<PackedSlotKey, Uint8Array>();
+			for (const [slot, value] of slots) restore(now, slot, value);
+			restore(written, address, now.size > 0 ? now : undefined);
+		}
+	}
+
 	/**
 	 * EMPTY THE STATE: no account, no code, no storage. INTERNAL: the node's
 	 * `evm_revert` runs it before `loadState` replays the snapshot, because a load
@@ -724,17 +793,55 @@ export class OverlayStorageStateManager extends SimpleStateManager {
 	 * is `address.toString()` (`0x`, lowercase), the upstream stack's key.
 	 * `undefined` tombstones the account, as upstream's `putAccount` does. The
 	 * object is KEPT, not copied: the caller hands it over.
+	 *
+	 * ITS CODE GOES WITH IT (ADR 0026): an account that is gone, or that says it has no code,
+	 * leaves none in the code map. A contract destroyed in the transaction that made it and
+	 * an EIP-7702 delegation that is removed both end here, on every engine.
 	 */
 	setAccountAt(addressKey: string, account: Account | undefined): void {
-		this.recordAccountPrior(addressKey);
-		this.topAccountStack().set(addressKey as `0x${string}`, account);
+		const key = addressKey as `0x${string}`;
+		this.recordAccountPrior(key);
+		this.topAccountStack().set(key, account);
+		if (account !== undefined && account.isContract()) return;
+		const codes = this.topCodeStack();
+		const code = codes.get(key);
+		if (code === undefined) return;
+		if (this.leavesCode) {
+			this.hasLeftCode ||= code.length > 0;
+			return;
+		}
+		if (account !== undefined && code.length === 0) return;
+		this.recordCodePrior(key);
+		if (account === undefined) codes.delete(key);
+		else codes.set(key, NO_CODE);
+	}
+
+	/**
+	 * AS WEBEVM DID UNTIL 0.18: code stays where its account was. Only for the records that
+	 * such a version wrote, while they are replayed: the default engine went on running that
+	 * code, and they must come out as they did.
+	 */
+	leavesCode = false;
+	/** Whether any was left since {@link dropLeftCode}, or found by a load. */
+	hasLeftCode = false;
+
+	/** Drop the code whose account is gone, or has none. */
+	dropLeftCode(): void {
+		this.leavesCode = false;
+		this.hasLeftCode = false;
+		const accounts = this.topAccountStack();
+		for (const [key, code] of [...this.topCodeStack()]) {
+			const account = accounts.get(key);
+			if (account === undefined || (code.length > 0 && !account.isContract()))
+				this.setAccountAt(key, account);
+		}
 	}
 
 	/**
 	 * Tombstone one account SYNCHRONOUSLY, by key. The ACCOUNT only: the storage
 	 * half is {@link clearStorageAt}, which revm's binding sends immediately
 	 * before (see `removeAccount` in `src/revm-state-store.ts`), and the async
-	 * {@link deleteAccount} does both. Code is left in place, as upstream leaves it.
+	 * {@link deleteAccount} does both.
 	 */
 	removeAccountAt(addressKey: string): void {
 		this.setAccountAt(addressKey, undefined);
@@ -796,16 +903,16 @@ export class OverlayStorageStateManager extends SimpleStateManager {
 
 	/**
 	 * Upstream's `putCode`, restated so the code-map write goes through
-	 * {@link setCodeAt}: the code, then an empty account if there was none, then
-	 * the account's `codeHash`.
+	 * {@link setCodeAt}: the account's `codeHash`, in an empty account if there was none,
+	 * THEN the code, which an account that names none would drop.
 	 */
 	override async putCode(address: Address, value: Uint8Array): Promise<void> {
-		this.setCodeAt(address.toString(), value);
-		if ((await this.getAccount(address)) === undefined)
-			await this.putAccount(address, new Account());
+		// None: that goes first, so that the account leaves nothing behind.
+		if (value.length === 0) this.setCodeAt(address.toString(), value);
 		await this.modifyAccountFields(address, {
 			codeHash: (this.common?.customCrypto.keccak256 ?? keccak_256)(value),
 		});
+		if (value.length > 0) this.setCodeAt(address.toString(), value);
 	}
 
 	// --- storage -------------------------------------------------------------

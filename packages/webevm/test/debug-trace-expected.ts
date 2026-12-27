@@ -37,14 +37,8 @@ export function assertDebugTrace(r: any, engine: string): void {
 		traced: engine === 'default' ? 'a hash' : 'zero',
 		same: true,
 	});
-	// what a receipt cannot tell is refused, and never given wrong
-	expect(r.destroyed).toEqual(
-		engine === 'default'
-			? Array(2).fill(
-					expect.stringMatching(/^-32000 .*it could be wrong: .*was destroyed/),
-				)
-			: Array(2).fill('the child gave nothing'),
-	);
+	// what a receipt cannot tell: a contract that is destroyed runs on no engine
+	expect(r.destroyed).toEqual(Array(2).fill('the child gave nothing'));
 	const noCode =
 		'0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470';
 	expect(r.undelegated).toEqual({
