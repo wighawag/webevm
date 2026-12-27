@@ -1112,13 +1112,24 @@ function callOptionsOf(
 	params: any,
 	defaultGas: bigint,
 ): ExecuteOptions {
+	// (JSON has no BigInt, and a caller in the same page may pass one)
+	const refuse = (value: unknown, name: string) =>
+		invalid(
+			`invalid call: ${name} is ${typeof value === 'bigint' ? `${value}n` : JSON.stringify(value)}.`,
+		);
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	const list = (value: unknown, name: string): any[] => {
+		if (value == null) return [];
+		if (!Array.isArray(value)) throw refuse(value, name);
+		return value;
+	};
 	const bytes = (value: unknown, name: string, length?: number) => {
 		if (
 			typeof value !== 'string' ||
 			!/^0x([0-9a-fA-F]{2})*$/.test(value) ||
 			(length !== undefined && value.length !== 2 + 2 * length)
 		)
-			throw invalid(`invalid call: ${name} is ${JSON.stringify(value)}.`);
+			throw refuse(value, name);
 		const out = new Uint8Array(value.length / 2 - 1);
 		for (let i = 0; i < out.length; i++)
 			out[i] = parseInt(value.slice(2 + 2 * i, 4 + 2 * i), 16);
@@ -1127,7 +1138,7 @@ function callOptionsOf(
 	const number = (value: unknown, name: string) => {
 		if (value == null) return undefined;
 		if (typeof value !== 'string' || !/^0x[0-9a-fA-F]+$/.test(value))
-			throw invalid(`invalid call: ${name} is ${JSON.stringify(value)}.`);
+			throw refuse(value, name);
 		return BigInt(value);
 	};
 	const word = (value: unknown, name: string) =>
@@ -1145,6 +1156,8 @@ function callOptionsOf(
 	if (fees.maxFeePerGas !== undefined) fees.maxPriorityFeePerGas ??= 0n;
 	const nonce = number(p.nonce, 'nonce');
 	const data = p.data ?? p.input;
+	const accessList = list(p.accessList, 'accessList');
+	const authorizationList = list(p.authorizationList, 'authorizationList');
 	return {
 		from: p.from == null ? new Uint8Array(20) : bytes(p.from, 'from', 20),
 		...(p.to != null && {to: bytes(p.to, 'to', 20)}),
@@ -1155,22 +1168,21 @@ function callOptionsOf(
 			Object.entries(fees).filter(([, fee]) => fee !== undefined),
 		),
 		...(nonce !== undefined && {nonce}),
-		...(p.accessList?.length && {
-			// eslint-disable-next-line @typescript-eslint/no-explicit-any
-			accessList: p.accessList.map((entry: any) => ({
-				address: bytes(entry.address, 'accessList address', 20),
-				storageKeys: (entry.storageKeys ?? []).map((key: unknown) =>
-					bytes(key, 'accessList key', 32),
+		...(accessList.length > 0 && {
+			accessList: accessList.map((entry) => ({
+				address: bytes(entry?.address, 'accessList address', 20),
+				storageKeys: list(entry.storageKeys, 'accessList storageKeys').map(
+					(key) => bytes(key, 'accessList key', 32),
 				),
 			})),
 		}),
-		...(p.authorizationList?.length && {
-			// eslint-disable-next-line @typescript-eslint/no-explicit-any
-			authorizationList: p.authorizationList.map((entry: any) => {
+		...(authorizationList.length > 0 && {
+			authorizationList: authorizationList.map((entry) => {
+				const address = bytes(entry?.address, 'authorization address', 20);
 				const parity = number(entry.yParity ?? entry.v, 'yParity') ?? 0n;
 				return {
 					chainId: number(entry.chainId, 'authorization chainId') ?? 0n,
-					address: bytes(entry.address, 'authorization address', 20),
+					address,
 					nonce: number(entry.nonce, 'authorization nonce') ?? 0n,
 					yParity: Number(parity >= 27n ? parity - 27n : parity),
 					r: word(entry.r, 'authorization r'),

@@ -3723,6 +3723,13 @@ export async function createNodeWithInternals(
 				? hexToBytes(params.input)
 				: new Uint8Array();
 		const value = params.value ? BigInt(params.value) : 0n;
+		// A bad request, and said before an engine sees it: one would throw, which reads as a
+		// failure of its own (ADR 0025), and the others would run it.
+		if (value < 0n)
+			throw new RpcError(
+				-32602,
+				`value field cannot be negative, received ${value}`,
+			);
 		// THE DEFAULT READ BUDGET IS A CONSTANT, DELIBERATELY NOT `blockGasLimit`.
 		// They are the same number by default (30,000,000) and it would be easy to
 		// read the second off the first, but they answer different questions and are

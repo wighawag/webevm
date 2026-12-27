@@ -743,6 +743,37 @@ async function hurtChains({makeEngine}: EngineThrowsWorld, saved: any[]) {
 	return out;
 }
 
+/** A request that is malformed is refused as such, and never reaches the engine. */
+async function badRequests({makeEngine, evm2}: EngineThrowsWorld) {
+	const engine = await makeEngine();
+	const node = await createNode({
+		chainId: 31337,
+		debugTrace: () => debugTracer({wasm: evm2}),
+		...(engine && {engine}),
+	});
+	const out: Record<string, string> = {};
+	for (const method of ['eth_call', 'eth_estimateGas'])
+		for (const value of [-1, '-1'])
+			out[`${method} ${JSON.stringify(value)}`] = await said(
+				node.request({method, params: [{to: PLAIN, value}, 'latest']}),
+			);
+	for (const [name, more] of Object.entries({
+		'a BigInt': {value: 5n},
+		'an entry that is null': {accessList: [null]},
+		'keys that are no list': {accessList: [{address: PLAIN, storageKeys: 'x'}]},
+		'an authorization that is null': {authorizationList: [null]},
+		'no list': {authorizationList: 'x'},
+	}))
+		out[`debug_traceCall ${name}`] = await said(
+			node.request({
+				method: 'debug_traceCall',
+				params: [{to: PLAIN, ...more}, 'latest'],
+			}),
+		);
+	await node.dispose();
+	return out;
+}
+
 export async function runEngineThrows(
 	world: EngineThrowsWorld,
 	{seeds, saved}: {seeds: number; saved: any[]},
@@ -750,6 +781,7 @@ export async function runEngineThrows(
 	return {
 		precompile: await pointEvaluation(world),
 		queues: await queues(world),
+		badRequests: await badRequests(world),
 		own: (await world.makeEngine()) && (await ownEngines(world)),
 		hurt: await hurtChains(world, saved),
 		twins: await twins(world, seeds),
