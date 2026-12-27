@@ -41,6 +41,8 @@ import {DerivedStateTrie} from './derived-trie.js';
 import {
 	OverlayStorageStateManager,
 	copyAccount,
+	copyChangeSet,
+	isEmptyChangeSet,
 	mergeChangeSetOlderWins,
 	type ChangeSet,
 } from './state-manager.js';
@@ -256,6 +258,45 @@ function numHex(n: number | bigint): string {
 }
 
 /**
+ * What {@link NodeOptions.stateHistory} keeps of a block: its undo record.
+ * `changes` undoes the block and whatever changed the state just before it, a cheat
+ * for instance. `transactions` undoes its transactions alone, and is the same object
+ * when there was nothing else. It is unknown for a block loaded from an older dump.
+ */
+interface SealedBlock {
+	number: number;
+	changes: ChangeSet;
+	transactions?: ChangeSet;
+}
+
+type SerializedChanges = Omit<
+	SerializedHistoryBlock,
+	'number' | 'transactions'
+>;
+
+function serializeSealed(r: SealedBlock): SerializedHistoryBlock {
+	const out = serializeChangeSet(r.number, r.changes);
+	if (r.transactions === r.changes) out.transactions = 'same';
+	else if (r.transactions !== undefined)
+		out.transactions = serializeChangeSet(r.number, r.transactions);
+	return out;
+}
+
+function deserializeSealed(r: SerializedHistoryBlock): SealedBlock {
+	const changes = deserializeChangeSet(r);
+	return {
+		number: r.number,
+		changes,
+		...(r.transactions !== undefined && {
+			transactions:
+				r.transactions === 'same'
+					? changes
+					: deserializeChangeSet(r.transactions),
+		}),
+	};
+}
+
+/**
  * A change set as the dump carries it ({@link SerializedHistoryBlock}): keys in
  * `0x` hex, values hex, `null` for absent. Reads `changes` and does not keep a
  * reference to anything in it.
@@ -292,8 +333,8 @@ function serializeChangeSet(
  * `dumpState` to fold the open record into the head's record (see there).
  */
 function mergeSerializedOlderWins(
-	older: SerializedHistoryBlock,
-	newer: SerializedHistoryBlock,
+	older: SerializedChanges,
+	newer: SerializedChanges,
 ): void {
 	for (const [key, value] of Object.entries(newer.accounts))
 		if (!(key in older.accounts)) older.accounts[key] = value;
@@ -315,7 +356,7 @@ function mergeSerializedOlderWins(
  * back to `undefined`. Addresses are lowercased, so a hand-edited checksummed
  * key still names the account the maps hold.
  */
-function deserializeChangeSet(record: SerializedHistoryBlock): ChangeSet {
+function deserializeChangeSet(record: SerializedChanges): ChangeSet {
 	const accounts = new Map<string, Account | undefined>();
 	for (const [key, value] of Object.entries(record.accounts))
 		accounts.set(
@@ -943,7 +984,7 @@ export async function createNodeWithInternals(
 	 * and `docs/adr/0013-bounded-state-history-is-an-undo-log-over-the-flat-state.md`
 	 * for why it is an undo log.
 	 */
-	const sealed: {number: number; changes: ChangeSet}[] = [];
+	const sealed: SealedBlock[] = [];
 	/**
 	 * The oldest block whose state the undo log can reconstruct, WHATEVER the
 	 * window: genesis at construction, the loaded head after `loadState` (a loaded
@@ -1840,6 +1881,22 @@ export async function createNodeWithInternals(
 			txIndex: number;
 		}[] = [];
 
+		// WHAT CHANGED THE STATE SINCE THE LAST BLOCK, set apart while this one's
+		// transactions run, so that what they change is known by itself (ADR 0013). Put
+		// back below.
+		const beforehand =
+			stateHistoryBlocks !== undefined &&
+			!isEmptyChangeSet(changeSets!.peekChangeSet()!)
+				? changeSets!.takeChangeSet()
+				: undefined;
+		let transactionChanges: ChangeSet | undefined;
+		const putBack = () => {
+			if (beforehand === undefined) return;
+			transactionChanges = changeSets!.takeChangeSet()!;
+			mergeChangeSetOlderWins(beforehand, copyChangeSet(transactionChanges));
+			changeSets!.replaceChangeSet(beforehand);
+		};
+
 		// Whether a transaction of this batch reached the engine, which may have
 		// committed state: a batch that fails after that leaves a change no record
 		// describes, and the persistence log must then compact (ADR 0019).
@@ -1940,8 +1997,10 @@ export async function createNodeWithInternals(
 			else for (const one of submitted) await execute(one);
 		} catch (e) {
 			if (executed && !replay) compactionNeeded = true;
+			putBack();
 			throw e;
 		}
+		putBack();
 
 		allLogs.push(...blockLogs);
 		// The root BEFORE the record is taken below: `currentStateRoot` applies the
@@ -1957,7 +2016,12 @@ export async function createNodeWithInternals(
 		// it). Taken with no checkpoint open, which `takeChangeSet` insists on.
 		if (changeSets) headBlockChangeSet = changeSets.takeChangeSet();
 		if (stateHistoryBlocks !== undefined && headBlockChangeSet !== undefined)
-			sealBlock(blockNumber, headBlockChangeSet, stateHistoryBlocks);
+			sealBlock(
+				blockNumber,
+				headBlockChangeSet,
+				transactionChanges ?? headBlockChangeSet,
+				stateHistoryBlocks,
+			);
 		if (replay) return {blockNumber, blockHash, txHashes};
 		// THE BLOCK'S LOG RECORD (ADR 0019), appended when the job ends: its header
 		// fields as the block carries them, its transactions with their senders,
@@ -2019,11 +2083,19 @@ export async function createNodeWithInternals(
 	 * record then holds each key's value from before the first of them, which is
 	 * what a read below that number needs, and the log stays bounded.
 	 */
-	function sealBlock(number: number, changes: ChangeSet, window: number): void {
+	function sealBlock(
+		number: number,
+		changes: ChangeSet,
+		transactions: ChangeSet,
+		window: number,
+	): void {
 		const newest = sealed[sealed.length - 1];
-		if (newest !== undefined && newest.number === number)
+		if (newest !== undefined && newest.number === number) {
+			// The block there is now, whose transactions are the newer ones. The merge
+			// takes `changes` apart, and `transactions` may be it.
+			newest.transactions = copyChangeSet(transactions);
 			mergeChangeSetOlderWins(newest.changes, changes);
-		else sealed.push({number, changes});
+		} else sealed.push({number, changes, transactions});
 		const oldestKept = latestNumber - window;
 		let drop = 0;
 		while (drop < sealed.length && sealed[drop].number <= oldestKept) drop++;
@@ -4751,7 +4823,7 @@ export async function createNodeWithInternals(
 	 * `work/notes/observations/state-history-persistence-decisions.md`.
 	 */
 	function dumpHistory(): SerializedHistoryBlock[] {
-		const out = sealed.map((r) => serializeChangeSet(r.number, r.changes));
+		const out = sealed.map(serializeSealed);
 		const open = changeSets?.peekChangeSet();
 		const head = out[out.length - 1];
 		if (
@@ -4759,7 +4831,12 @@ export async function createNodeWithInternals(
 			head !== undefined &&
 			head.number === latestNumber
 		)
-			mergeSerializedOlderWins(head, serializeChangeSet(latestNumber, open));
+			for (const record of [head, head.transactions])
+				if (typeof record === 'object')
+					mergeSerializedOlderWins(
+						record,
+						serializeChangeSet(latestNumber, open),
+					);
 		return out;
 	}
 
@@ -4776,13 +4853,13 @@ export async function createNodeWithInternals(
 	 * the oldest record kept, or the head when none is.
 	 */
 	function loadHistory(history: SerializedHistoryBlock[], window: number) {
-		const kept: {number: number; changes: ChangeSet}[] = [];
+		const kept: SealedBlock[] = [];
 		let expected = latestNumber;
 		for (let i = history.length - 1; i >= 0; i--) {
 			const record = history[i];
 			if (record.number !== expected || record.number <= latestNumber - window)
 				break;
-			kept.push({number: record.number, changes: deserializeChangeSet(record)});
+			kept.push(deserializeSealed(record));
 			expected--;
 		}
 		kept.reverse();
@@ -4977,7 +5054,7 @@ export async function createNodeWithInternals(
 		const id = nextSnapshotId++;
 		snapshots.set(id, {
 			state: await dumpState(),
-			sealed: sealed.map((r) => serializeChangeSet(r.number, r.changes)),
+			sealed: sealed.map(serializeSealed),
 			historyFloor,
 			open: open && serializeChangeSet(latestNumber, open),
 			headBlock:
@@ -5000,8 +5077,7 @@ export async function createNodeWithInternals(
 		sm.clearState();
 		await loadState(snapshot.state);
 		sealed.length = 0;
-		for (const r of snapshot.sealed)
-			sealed.push({number: r.number, changes: deserializeChangeSet(r)});
+		sealed.push(...snapshot.sealed.map(deserializeSealed));
 		historyFloor = snapshot.historyFloor;
 		if (snapshot.open !== undefined)
 			sm.replaceChangeSet(deserializeChangeSet(snapshot.open));
@@ -5081,7 +5157,7 @@ export async function createNodeWithInternals(
 				last !== undefined &&
 				last.number === head.number
 			)
-				last.changes = deserializeChangeSet(head);
+				sealed[sealed.length - 1] = deserializeSealed(head);
 			sm.replaceChangeSet(deserializeChangeSet(open));
 		}
 		if (saved.covers === undefined) {
@@ -5335,7 +5411,7 @@ export async function createNodeWithInternals(
 			unfolded: {
 				open: serializeChangeSet(latestNumber, open),
 				...(head !== undefined && head.number === latestNumber
-					? {head: serializeChangeSet(head.number, head.changes)}
+					? {head: serializeSealed(head)}
 					: {}),
 			},
 		};

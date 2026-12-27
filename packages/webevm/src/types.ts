@@ -1226,6 +1226,17 @@ export interface SerializedHistoryBlock {
 	 * applying those slots, dropping the ones written since.
 	 */
 	storageCleared: string[];
+	/**
+	 * The same for the block's TRANSACTIONS alone, whose keys' values are the ones
+	 * before the first of them ran. It differs when something changed the state after
+	 * the block before, and before this one's transactions: an `evm_set*` cheat, most
+	 * often. `'same'` when nothing did. What runs them again starts from it.
+	 *
+	 * ABSENT in a dump of webevm 0.18 or before, which did not tell the two apart.
+	 */
+	transactions?:
+		| 'same'
+		| Omit<SerializedHistoryBlock, 'number' | 'transactions'>;
 }
 
 export interface SerializedBlock {
