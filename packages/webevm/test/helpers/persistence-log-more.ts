@@ -102,6 +102,10 @@ const PARAMS: Record<string, Params> = {
 	evm_mine: fixed([]),
 	anvil_mine: fixed(['0x2']),
 	hardhat_mine: fixed(['0x1', '0x3']),
+	evm_setAutomine: fixed([true]),
+	anvil_setAutomine: fixed([true]),
+	hardhat_getAutomine: fixed([]),
+	anvil_getAutomine: fixed([]),
 	eth_sendRawTransaction: async () => [await signed(0)],
 	eth_sendRawTransactionSync: async () => [await signed(0)],
 	evm_sendRawTransactionAs: async () => [
@@ -241,26 +245,22 @@ export async function runMorePersistenceLogChecks(
 
 	// ---- failure paths that compact instead of appending ----
 	const failurePaths = await (async () => {
-		// A batch that fails after a transaction executed (manual mining, a gap
-		// between two nonces): the first committed, no block was stored.
+		// A queue with one that cannot run (a gap between two nonces) does not fail: its
+		// block is appended like any other.
 		const batch = await (async () => {
 			const mem = new MemoryLog();
 			const a = await node(mem, {miningConfig: {type: 'manual'}});
-			await a.request({
-				method: 'eth_sendRawTransaction',
-				params: [await signed(0, 1n)],
-			});
-			await a.request({
-				method: 'eth_sendRawTransaction',
-				params: [await signed(2, 2n)],
-			});
-			let error = 'DID NOT FAIL';
+			for (const nonce of [0, 2])
+				await a.request({
+					method: 'eth_sendRawTransaction',
+					params: [await signed(nonce, 1n)],
+				});
 			const before = mem.calls.length;
-			await a.mine().catch((e) => (error = String(e?.message ?? e)));
+			await a.mine();
 			const calls = mem.calls.slice(before);
 			const diff = await reloadDiff(a, mem.fork());
 			await a.dispose();
-			return {error: error.slice(0, 40), calls, diff};
+			return {calls, diff};
 		})();
 		// `evm_setAccount` failing on its code after writing its balance.
 		const setAccountHalf = await (async () => {

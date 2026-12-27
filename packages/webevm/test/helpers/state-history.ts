@@ -398,16 +398,13 @@ async function runWindow(
 	};
 }
 
-// --------------------------------------- a batch that throws mid-block ----
+// ----------------------------------- a queue with one that cannot run ----
 
 /**
- * A refused sender stops a manual-mining batch after an earlier transaction
- * committed: no block is stored, and the committed writes stay in the open
- * record, so they are attributed to the NEXT block. Before it: the head reads
- * them (live), the block below does not. After it: the old head reads the state
- * it was mined with, the new head the committed writes.
+ * One that cannot run is left out of its block, and what ran is in it: nothing is in the
+ * open record afterwards, and the block below reads as it was.
  */
-async function runMidBlockThrow(
+async function runLeftOut(
 	makeEngine: EngineFactory | undefined,
 	computeStateRoot: boolean,
 ) {
@@ -437,35 +434,30 @@ async function runMidBlockThrow(
 		method: 'eth_sendRawTransaction',
 		params: [await sign(0)],
 	});
-	// Nonce 5 is refused at mine time ("nonce too high"), after nonce 0 ran.
+	// Nonce 5 never comes: it waits.
 	await node.request({
 		method: 'eth_sendRawTransaction',
 		params: [await sign(5)],
 	});
-	let refused = 'DID_NOT_THROW';
-	try {
-		await node.mine();
-	} catch (e) {
-		refused = String((e as Error).message);
-	}
+	await node.mine(); // block 2
 	const bal = (block: string) =>
 		node.request({method: 'eth_getBalance', params: [TO, block]});
 	const before = {
 		head: await node.request({method: 'eth_blockNumber'}),
 		latest: await bal('latest'),
-		at0: await bal('0x0'),
+		at1: await bal('0x1'),
 		openHoldsTheWrite: Object.keys(
 			Object.fromEntries(changeSetsForTests(node).open?.accounts ?? []),
 		).includes(TO),
 	};
-	await node.mine(); // block 2 takes the committed writes
+	await node.mine(); // block 3, empty
 	const after = {
 		head: await node.request({method: 'eth_blockNumber'}),
 		at1: await bal('0x1'),
 		at2: await bal('0x2'),
 	};
 	await node.dispose();
-	return {refused, before, after};
+	return {before, after};
 }
 
 // --------------------------------------------------------- no history ----
@@ -635,7 +627,7 @@ export async function runStateHistoryChecks(
 		differential: await runDifferential(params.makeEngine, mode),
 		cheats: await runCheatVisibility(params.makeEngine, mode),
 		window: await runWindow(params.makeEngine, mode),
-		midBlockThrow: await runMidBlockThrow(params.makeEngine, mode),
+		leftOut: await runLeftOut(params.makeEngine, mode),
 		withoutHistory: await runWithoutHistory(params.makeEngine, mode),
 		calledCode: await runCalledCode(params.makeEngine, mode),
 	};

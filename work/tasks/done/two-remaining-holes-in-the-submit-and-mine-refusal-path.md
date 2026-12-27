@@ -49,3 +49,7 @@ Since `logs-carry-their-blocks-timestamp`, the orphaned receipts hole 2 leaves b
 ## Update (2026-12-25)
 
 Hole 1 is closed, and the comment about what still reaches the engine backstop is corrected: a fee below the base fee is refused at submission under every mining mode (`refuseIfBelowBaseFee`, `max fee per gas less than block base fee`), asserted per engine in the queued-transactions battery. Hole 2 no longer exists under `interval` mining, where what cannot run is refused at submission or left out of the block (ADR 0022). It is still open under `manual`.
+
+## Update (2026-12-27)
+
+Hole 2 is closed under `manual` too (ADR 0027): a queue mines what can run, and the rest waits for its nonce or is dropped with a `console.warn`. No receipt names a block that is not stored, so the guard in `logToRpc` is unreachable again.

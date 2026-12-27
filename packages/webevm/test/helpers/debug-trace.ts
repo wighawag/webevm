@@ -264,22 +264,14 @@ export async function runDebugTrace(
 		await node.dispose();
 	}
 
-	// ---- a batch that failed leaves the record of what it ran: that is no transaction ----
+	// ---- one that waits is not mined, so there is nothing to trace ----
 	{
-		const node = await withCode(
-			await make({
-				miningConfig: {type: 'manual'},
-				genesisTimestamp: 1n,
-				blockEnv: {timestamp: 9n}, // so that the two blocks have one hash
-			}),
-		);
-		const lost = await send(node, 0, READS);
-		await send(node, 5, READS); // a nonce that never comes
-		await node.mine().catch(() => {});
-		const mined = await send(node, 1, COUNTS);
+		const node = await withCode(await make({miningConfig: {type: 'manual'}}));
+		const waits = await send(node, 5, READS); // a nonce that never comes
+		const mined = await send(node, 0, READS);
 		await node.mine();
-		out.lost = {
-			asked: await said(trace(node, lost)),
+		out.waits = {
+			asked: await said(trace(node, waits)),
 			mined: (await trace(node, mined, {limit: 1})).structLogs.length,
 		};
 		await node.dispose();
