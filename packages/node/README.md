@@ -135,7 +135,7 @@ A hook may be asynchronous. The next entry waits for it, the clients of the node
 
 ## What it answers
 
-Everything [webevm](https://github.com/wighawag/webevm#readme) and [`@webevm/devnode`](https://github.com/wighawag/webevm/tree/main/packages/devnode#readme) answer: accounts and signing, impersonation, the `evm_*`, `hardhat_*` and `anvil_*` methods for time, mining, balances, code, storage and snapshots, and state at any of the last 256 blocks. It runs mainnet's current rules (Osaka), so one transaction may use 16,777,216 gas at most.
+Everything [webevm](https://github.com/wighawag/webevm#readme) and [`@webevm/devnode`](https://github.com/wighawag/webevm/tree/main/packages/devnode#readme) answer: accounts and signing, impersonation, the `evm_*`, `hardhat_*` and `anvil_*` methods for time, mining, balances, code, storage and snapshots, state at any of the last 256 blocks, and [traces](https://github.com/wighawag/webevm#traces-debug_tracetransaction-debug_tracecall) (`debug_traceTransaction`, `debug_traceCall`) of what was mined in them. So `cast run <hash>` and SolDB work on it. A trace of about 2 million steps or more is refused, with what to ask for instead. It runs mainnet's current rules (Osaka), so one transaction may use 16,777,216 gas at most.
 
 What it does not have, compared with anvil or `hardhat node`:
 
@@ -143,7 +143,7 @@ What it does not have, compared with anvil or `hardhat node`:
 - **Keeping the chain across restarts.**
 - WebSocket and `eth_subscribe`. viem and ethers poll over HTTP.
 - Filters (`eth_newFilter`): viem polls `eth_getLogs` instead.
-- `eth_getProof`, traces (`debug_*`), `hardhat_reset`, and changing how it mines while it runs.
+- `eth_getProof`, `debug_traceBlockByNumber` and `debug_traceBlockByHash`, tracers written in JavaScript, `hardhat_reset`, and changing how it mines while it runs.
 
 The methods it lacks answer a real `-32601` error, and the log names each one once.
 

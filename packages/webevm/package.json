@@ -48,6 +48,10 @@
 			"types": "./dist/trace-failures.d.ts",
 			"default": "./dist/trace-failures.js"
 		},
+		"./debug-trace": {
+			"types": "./dist/debug-trace.d.ts",
+			"default": "./dist/debug-trace.js"
+		},
 		"./worker-entry": {
 			"types": "./dist/worker-entry.d.ts",
 			"default": "./dist/worker-entry.js"

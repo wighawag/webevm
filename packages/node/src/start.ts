@@ -61,6 +61,9 @@ export const DEFAULT_ACCOUNTS = 20;
  */
 const STATE_HISTORY_BLOCKS = 256;
 
+/** Five times what webevm allows by default, which is for a browser's tab: about 2 million steps. */
+const MAX_TRACE_ITEMS = 40_000_000;
+
 const TEN_YEARS_IN_SECONDS = 315_360_000;
 
 /**
@@ -183,6 +186,11 @@ export async function startNode(
 		impersonation: true,
 		consoleLog: consoleLog({onLog: () => {}}),
 		traceFailures: traceFailures(),
+		debugTrace: async () =>
+			(await import('webevm/debug-trace')).debugTracer({
+				wasm,
+				maxItems: MAX_TRACE_ITEMS,
+			}),
 		stateHistory: {blocks: STATE_HISTORY_BLOCKS},
 		genesisTimestamp: uniqueGenesisTimestamp(),
 	});

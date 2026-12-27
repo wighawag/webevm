@@ -136,6 +136,19 @@ test('an error keeps its code, its message and its data', async () => {
 	});
 });
 
+test('an answer that is too long for Node is an error, not a closed connection', async () => {
+	// 600 MB as text, and one string in memory
+	const half = 'x'.repeat(1 << 20);
+	const {url} = await serve(async () => Array(600).fill(half));
+	const {body} = await post(url, {
+		jsonrpc: '2.0',
+		id: 7,
+		method: 'debug_traceCall',
+	});
+	expect(body).toMatchObject({id: 7, error: {code: -32000}});
+	expect(body.error.message).toMatch(/too large/);
+});
+
 test('answers a batch in its order, without its notifications', async () => {
 	const {url} = await serve(echo);
 	const {body} = await post(url, [

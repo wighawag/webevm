@@ -55,6 +55,11 @@ export interface WorkerNodeOptions extends NodeOptions {
 	 * here too.
 	 */
 	traceFailures?: never;
+	/**
+	 * NOT AVAILABLE ON THIS PATH, for the same reason. In the worker module:
+	 * `exposeNode({debugTrace: () => import('webevm/debug-trace').then(...)})`.
+	 */
+	debugTrace?: never;
 }
 
 /** What `onConsoleLog` throws on a worker node created without console logging. */
@@ -112,6 +117,12 @@ export async function createWorkerNode(
 		throw new Error(
 			'webevm/worker-client: `traceFailures` is not supported by createWorkerNode(). It is a function-bearing object, which cannot be cloned into the Worker. ' +
 				'Pass it INSIDE the Worker instead: write your own worker module that calls exposeNode({createEngine: () => createEvm2Engine({wasm}), createNode: (options) => createNode({...options, traceFailures: traceFailures()})}) from webevm/worker-host. The errors carry their trace to this thread.',
+		);
+	}
+	if ((nodeOptions as NodeOptions).debugTrace !== undefined) {
+		throw new Error(
+			'webevm/worker-client: `debugTrace` is not supported by createWorkerNode(). It is a function, which cannot be cloned into the Worker. ' +
+				"Pass it INSIDE the Worker instead: write your own worker module that calls exposeNode({debugTrace: () => import('webevm/debug-trace').then(({debugTracer}) => debugTracer({wasm}))}) from webevm/worker-host. The methods are then answered on this thread as any other.",
 		);
 	}
 	const api = wrap<NodeWorkerApi>(worker);

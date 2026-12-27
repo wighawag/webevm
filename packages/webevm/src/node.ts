@@ -131,6 +131,7 @@ import type {
 } from './console-log.js';
 // TYPE-ONLY for the same reason (ADR 0023).
 import type {FailureTrace, FailureTracer} from './trace-failures.js';
+import type {DebugTracer, MinedTransaction, TraceHost} from './debug-trace.js';
 
 const ZERO_HASH = '0x' + '00'.repeat(32);
 
@@ -923,6 +924,13 @@ export async function createNodeWithInternals(
 	/** `error`, carrying what ran when a tracer said so: see {@link RpcError.trace}. */
 	const explaining = (error: RpcError, trace?: FailureTrace) =>
 		trace ? failureTracer!.attach(error, trace) : error;
+	if (
+		options.debugTrace !== undefined &&
+		typeof options.debugTrace !== 'function'
+	)
+		throw new Error(
+			"webevm: debugTrace must be a function that gives the tracer, so that it is loaded at the first trace: createNode({debugTrace: () => import('webevm/debug-trace').then(({debugTracer}) => debugTracer({wasm}))}).",
+		);
 	/** The injected tracer, or `undefined`: a failed read is not run again. */
 	const failureTracer = options.traceFailures;
 	/** `recordCallsTo` for every request a console-logging node records, else unset. */
@@ -1261,6 +1269,12 @@ export async function createNodeWithInternals(
 	const transactions = new Map<string, SerializedTx>();
 	let allLogs: SerializedLog[] = []; // flat, ordered log index for eth_getLogs
 
+	/** For BLOCKHASH, which an engine answers in the middle of an opcode. */
+	const blockHashOf = (number: bigint) => {
+		const sb = blockStore.get(Number(number));
+		return sb ? hexToBytes(sb.header.hash) : undefined;
+	};
+
 	const mockBlockchain: any = {
 		getBlock: async (n: bigint | Uint8Array) => {
 			let num: number;
@@ -1308,10 +1322,7 @@ export async function createNodeWithInternals(
 			common,
 			// Block hashes for BLOCKHASH, read LIVE (no block exists yet at this point)
 			// and SYNCHRONOUSLY, because an engine answers BLOCKHASH mid-opcode.
-			getBlockHash: (blockNumber: bigint) => {
-				const sb = blockStore.get(Number(blockNumber));
-				return sb ? hexToBytes(sb.header.hash as `0x${string}`) : undefined;
-			},
+			getBlockHash: blockHashOf,
 		},
 		// CONSOLE LOGGING NEEDS AN ENGINE THAT DECLARES IT RECORDS CALLS, refused
 		// here otherwise: an engine that never heard of `recordCallsTo` would ignore
@@ -1882,8 +1893,8 @@ export async function createNodeWithInternals(
 		}[] = [];
 
 		// WHAT CHANGED THE STATE SINCE THE LAST BLOCK, set apart while this one's
-		// transactions run, so that what they change is known by itself (ADR 0013). Put
-		// back below.
+		// transactions run, so that what they change is known by itself: a trace runs
+		// them again from the state they ran on (`debug_traceTransaction`). Put back below.
 		const beforehand =
 			stateHistoryBlocks !== undefined &&
 			!isEmptyChangeSet(changeSets!.peekChangeSet()!)
@@ -3227,7 +3238,10 @@ export async function createNodeWithInternals(
 	 * whole), and these are the sealed records themselves, which a later read
 	 * still needs intact.
 	 */
-	function historicalEntries(k: number): StateEntry[] {
+	function historicalEntries(
+		k: number,
+		ofTransactions?: ChangeSet,
+	): StateEntry[] {
 		const accounts = new Map<string, Account | undefined>();
 		const code = new Map<string, Uint8Array | undefined>();
 		const storage = new Map<string, Map<string, Uint8Array | undefined>>();
@@ -3248,6 +3262,7 @@ export async function createNodeWithInternals(
 			}
 			for (const addressKey of cs.storageCleared) cleared.add(addressKey);
 		};
+		if (ofTransactions) take(ofTransactions);
 		for (const record of sealed) if (record.number > k) take(record.changes);
 		const open = changeSets?.peekChangeSet();
 		if (open) take(open);
@@ -3487,11 +3502,15 @@ export async function createNodeWithInternals(
 	 * not implement them, so a request carrying them is refused rather than run
 	 * against the real block environment.
 	 */
-	function refuseBlockOverrides(blockOverrides: unknown, method: string): void {
+	function refuseBlockOverrides(
+		blockOverrides: unknown,
+		method: string,
+		where = '4th parameter',
+	): void {
 		if (blockOverrides == null) return;
 		throw new RpcError(
 			-32602,
-			`block overrides are not supported by this node (${method}, 4th parameter). ` +
+			`block overrides are not supported by this node (${method}, ${where}). ` +
 				`The call would otherwise run against the real block environment.`,
 		);
 	}
@@ -4085,6 +4104,172 @@ export async function createNodeWithInternals(
 		return answer(high);
 	}
 
+	// ---------- debug_traceTransaction / debug_traceCall ----------
+	/** What traces, once it is loaded, and its loading. */
+	let debugTracer: DebugTracer | undefined;
+	let loadingTracer: Promise<void> | undefined;
+	/** Loads it, before the request that needs it takes its turn: a download must hold up no other. */
+	function loadTracer(): Promise<void> {
+		return (loadingTracer ??= (async () => {
+			try {
+				debugTracer = await options.debugTrace!();
+			} catch (e) {
+				loadingTracer = undefined; // the next trace tries again
+				throw new RpcError(
+					-32603,
+					`the tracer could not be loaded: ${(e as Error)?.message ?? e}`,
+				);
+			}
+		})());
+	}
+	function tracerFor(method: string): DebugTracer {
+		if (debugTracer) return debugTracer;
+		throw new RpcError(
+			-32601,
+			`method not available: ${method} needs the debugTrace option: createNode({debugTrace: () => import('webevm/debug-trace').then(({debugTracer}) => debugTracer({wasm}))}), with evm2-wasm's module.`,
+		);
+	}
+	/**
+	 * What a trace is told of the node. The default engine answers BLOCKHASH of a number no
+	 * block has (its numbering jumps, with `blockEnv.number`) with the hash of the head of
+	 * the time, `head`, and a wasm engine with zero.
+	 */
+	const traceHost = (head: string): TraceHost => ({
+		common,
+		stateManager: sm,
+		getBlockHash: (number) =>
+			blockHashOf(number) ?? (options.engine ? undefined : hexToBytes(head)),
+	});
+	/** Runs `trace` where all it writes is undone. */
+	const undone = <T>(trace: () => Promise<T>) =>
+		pureRead(async () => {
+			await sm.checkpoint();
+			try {
+				return await trace();
+			} finally {
+				await sm.revert();
+			}
+		});
+
+	/**
+	 * A MINED TRANSACTION RUN AGAIN, as it ran: on the state the block's transactions
+	 * started from, after those before it, in the same block (ADR 0024).
+	 */
+	async function traceTransaction(hash: unknown, config: unknown) {
+		const method = 'debug_traceTransaction';
+		const tracer = tracerFor(method);
+		const traced = transactions.get(String(hash).toLowerCase());
+		if (!traced) throw new RpcError(-32000, `transaction not found: ${hash}`);
+		const {blockNumber: number, blockHash, transactionIndex} = traced;
+		const stored = blockStore.get(number);
+		const mined = stored?.header.transactions
+			.slice(0, transactionIndex + 1)
+			.map((h) => ({stx: transactions.get(h), receipt: receipts.get(h)}));
+		// Each has to be the transaction that is there, and the last one the one asked for. A
+		// batch that failed leaves the record of what it ran, whose block may have the hash of
+		// the one mined in its place; one mined under the number of another replaces it; and a
+		// transaction without a real signature can have the hash of another (ADR 0002).
+		const isThere =
+			mined?.length === transactionIndex + 1 &&
+			stored?.header.hash === blockHash &&
+			mined[transactionIndex].stx === traced &&
+			mined.every(
+				({stx, receipt}, i) =>
+					receipt?.transactionIndex === i &&
+					stx?.transactionIndex === i &&
+					stx.blockHash === blockHash,
+			);
+		if (!isThere)
+			throw new RpcError(
+				-32000,
+				`${method}: this transaction, or one before it in its block, is not where its record says (its block was replaced or never stored, or another transaction has the same hash), so it cannot be run again.`,
+			);
+		const undo = sealed.find((r) => r.number === number);
+		if (!undo) {
+			const oldest = sealed[0]?.number;
+			throw new RpcError(
+				-32000,
+				`historical state not available: ${method} needs the state before block ${number}, which this node no longer holds. ` +
+					(stateHistoryBlocks === undefined
+						? 'It was created without stateHistory: with stateHistory: {blocks: N} the transactions of the last N blocks can be traced.'
+						: (oldest === undefined
+								? 'No block was mined since its state was loaded.'
+								: `The oldest block it can trace is ${oldest} (stateHistory: {blocks: ${stateHistoryBlocks}}).`) +
+							' Blocks loaded without their history cannot be traced.'),
+			);
+		}
+		if (!undo.transactions)
+			throw new RpcError(
+				-32000,
+				`historical state not available: block ${number} was saved by webevm 0.18 or before, which did not keep the state its transactions started from, so ${method} cannot run them again. Blocks mined since can be traced.`,
+			);
+		const list = mined!.map(({stx, receipt}): MinedTransaction => {
+			const raw = hexToBytes(stx!.raw);
+			const tx = createTxFromRLP(raw, {common});
+			const sender = createAddressFromString(stx!.from);
+			return {
+				tx,
+				sender,
+				receipt: receipt!,
+				isImpersonated: () => isImpersonated({tx, raw, sender}),
+			};
+		});
+		const entries = historicalEntries(number, undo.transactions);
+		return undone(async () => {
+			for (const e of entries) await applyStateEntry(e);
+			return tracer.traceTransaction(
+				traceHost(stored!.header.parentHash),
+				blockOf(stored!),
+				list,
+				config,
+			);
+		});
+	}
+
+	/**
+	 * A CALL THAT WAS NOT MINED, traced where `eth_call` would run it, or at `pending`
+	 * where `eth_estimateGas` does: in the next block, after the queued transactions.
+	 */
+	async function traceCall(params: unknown, tag: unknown, config: unknown) {
+		const method = 'debug_traceCall';
+		const tracer = tracerFor(method);
+		const c = (config ?? {}) as Record<string, unknown>;
+		refuseBlockOverrides(c.blockOverrides, method, 'blockOverrides');
+		if (c.txIndex != null)
+			throw new RpcError(
+				-32602,
+				`txIndex is not supported by this node (${method}): the call runs after the whole block.`,
+			);
+		const overrides = parseStateOverrides(c.stateOverrides, method);
+		const isNext = tag === 'pending';
+		const k = isNext ? undefined : historicalBlock(tag, method);
+		const entries = [
+			...(k === undefined ? [] : historicalEntries(k)),
+			...overrides,
+		];
+		const cap = transactionGasLimitCap(common);
+		// The most a transaction may have, as an estimate; else the budget of a read.
+		const gas = !isNext
+			? DEFAULT_READ_BUDGET
+			: cap !== undefined && cap < minedBlockGasLimit
+				? cap
+				: minedBlockGasLimit;
+		const trace = (block: Block) =>
+			undone(async () => {
+				for (const e of entries) await applyStateEntry(e);
+				return tracer.traceCall(
+					traceHost(blockStore.get(latestNumber)!.header.hash),
+					block,
+					params,
+					gas,
+					config,
+				);
+			});
+		return isNext
+			? pureRead(() => afterQueued(trace))
+			: trace(blockOf(blockStore.get(k ?? latestNumber)!));
+	}
+
 	// ---------- the EIP-1193 dispatcher ----------
 	async function request(args: RequestArguments): Promise<unknown> {
 		const params = (args.params ?? []) as any[];
@@ -4169,6 +4354,11 @@ export async function createNodeWithInternals(
 					),
 				);
 			}
+
+			case 'debug_traceTransaction':
+				return traceTransaction(params[0], params[1]);
+			case 'debug_traceCall':
+				return traceCall(params[0], params[1], params[2]);
 
 			case 'eth_fillTransaction': {
 				// Fill the missing fields of a tx request and return {tx, raw} like geth
@@ -5644,8 +5834,12 @@ export async function createNodeWithInternals(
 	// `serveOn` is not serialised either, for the reason `dispose` is not: it
 	// touches no state. It only relays `request`, which IS serialised, so a request
 	// arriving over a served port queues exactly like one made directly.
-	const publicRequest = (args: RequestArguments) =>
+	const inTurn = (args: RequestArguments) =>
 		serialise(() => persistingRequest(args));
+	const publicRequest = (args: RequestArguments) =>
+		options.debugTrace && !debugTracer && args.method?.startsWith('debug_trace')
+			? loadTracer().then(() => inTurn(args))
+			: inTurn(args);
 	const node: SlimNode = {
 		request: publicRequest,
 		mine: () => serialise(mineAndPersist),
