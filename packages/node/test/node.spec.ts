@@ -268,6 +268,15 @@ test('traces what was mined, and what an estimate fails with', async () => {
 	expect(
 		await ask('debug_traceCall', call, 'pending', {tracer: 'callTracer'}),
 	).toMatchObject({error: 'execution reverted', output: '0xdeadbeef'});
+	expect(
+		await ask('debug_traceTransaction', hash, {
+			tracer: 'webevmRecordingTracer',
+		}),
+	).toMatchObject({
+		steps: structLogs.length,
+		format: 7,
+		events: expect.stringMatching(/^0x([0-9a-f]{2})+$/),
+	});
 	expect(printed.join()).not.toContain('is not supported');
 });
 

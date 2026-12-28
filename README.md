@@ -958,8 +958,9 @@ The formats are those of the [`debug` methods of Ethereum's specification](https
 | `callTracer` | the calls, nested | `tracerConfig`: `onlyTopCall`, `withLog` |
 | `prestateTracer` | the accounts and slots it touched, as they were | `tracerConfig`: `diffMode`, `disableCode`, `disableStorage`, `includeEmpty` |
 | `webevmOutlineTracer` | the calls in a list, each with its first and last step and where it ended, and every jump with the number of its step | none |
+| `webevmRecordingTracer` | every step, as evm2-wasm recorded it, in `events`: bytes, or hex from webevm-node. `solidity-debug-wasm` reads it, and evm2-wasm's `readTrace` | none |
 
-**`webevmOutlineTracer` and `offset` are not standard, and not stable**: they are for a debugger that shows a transaction of millions of steps, and may change until there is one. It asks for the outline, then for windows of steps: `{offset: 120_000, limit: 200, enableMemory: true}`.
+**`webevmOutlineTracer`, `webevmRecordingTracer` and `offset` are not standard, and not stable**: they are for a debugger that shows a transaction of millions of steps, and may change until there is one. It asks for the outline, then for windows of steps: `{offset: 120_000, limit: 200, enableMemory: true}`.
 
 **An answer that is too large is refused, never cut.** The error says what to ask for instead. By default an answer holds 8 million stack items, words of memory, slots and jumps, a step counting for 8: about 400,000 steps with 12 items on the stack, and 100 to 200 MB of memory. `debugTracer({wasm, maxItems})` changes it.
 

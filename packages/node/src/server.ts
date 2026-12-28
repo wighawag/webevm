@@ -45,6 +45,17 @@ const refusal = (id: unknown, code: number, message: string) => ({
 	error: {code, message},
 });
 
+/** `webevmRecordingTracer` answers bytes, which JSON writes as an object. */
+function inJSON(result: unknown): unknown {
+	const {events} = (result ?? {}) as {events?: unknown};
+	return events instanceof Uint8Array
+		? {
+				...(result as object),
+				events: `0x${Buffer.from(events.buffer, events.byteOffset, events.byteLength).toString('hex')}`,
+			}
+		: result;
+}
+
 /** The answer to one message, or `undefined` for a notification, which gets none. */
 async function answer(
 	request: RequestFunction,
@@ -70,7 +81,7 @@ async function answer(
 	let outcome: {result: unknown} | {error: RpcFailure};
 	try {
 		const result = await request({method, params: params ?? []});
-		outcome = {result: result === undefined ? null : result};
+		outcome = {result: result === undefined ? null : inJSON(result)};
 	} catch (error) {
 		outcome = {error: failureOf(error)};
 	}

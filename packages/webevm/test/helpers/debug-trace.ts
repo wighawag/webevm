@@ -5,6 +5,7 @@
  */
 import {getContractAddress} from 'viem';
 import {privateKeyToAccount} from 'viem/accounts';
+import {readTrace} from 'evm-wasm-loader';
 import {createNode} from '../../src/node.js';
 import {debugTracer} from '../../src/debug-trace.js';
 import {createEvm2Engine} from '../../src/evm2.js';
@@ -434,6 +435,7 @@ export async function runDebugTrace(
 					for (const config of [
 						...Object.values(TRACE_CONFIGS),
 						{tracer: 'webevmOutlineTracer'},
+						{tracer: 'webevmRecordingTracer'},
 					])
 						await trace(node, hash, config);
 				await ask(node, 'debug_traceCall', {to: COUNTS}, 'pending');
@@ -491,6 +493,41 @@ export async function runDebugTrace(
 							whole.structLogs[f.firstStep].depth === f.depth),
 				),
 				frames: outline.frames,
+			};
+			const recording = await trace(node, h, {
+				tracer: 'webevmRecordingTracer',
+			});
+			// each frame's stack, of which a step says what changed
+			const running: string[][] = [];
+			const steps: unknown[] = [];
+			readTrace(
+				{...recording, truncated: false},
+				{
+					enter: () => void running.push([]),
+					exit: () => void running.pop(),
+					step({pc, stack}) {
+						const depth = running.length;
+						const items = running[depth - 1];
+						items.splice(stack!.kept, Infinity, ...stack!.items);
+						steps.push([depth, pc, [...items].map(BigInt).map(String)]);
+					},
+				},
+			);
+			windows[`${name}Recording`] = {
+				steps: recording.steps,
+				format: recording.format,
+				failed: recording.failed === whole.failed,
+				isAlone: recording.events.buffer.byteLength === recording.events.length,
+				same:
+					JSON.stringify(steps) ===
+					JSON.stringify(
+						whole.structLogs.map((s: any) => [
+							s.depth,
+							s.pc,
+							s.stack.map(BigInt).map(String),
+						]),
+					),
+				bytesPerStep: recording.events.length / recording.steps,
 			};
 		}
 		windows.past = (await trace(node, hash, {offset: 1e6})).structLogs;
