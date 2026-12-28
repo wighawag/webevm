@@ -1,0 +1,342 @@
+.webevm-debugger {
+	--wd-back: light-dark(#ffffff, #16181d);
+	--wd-raised: light-dark(#f3f4f7, #20232b);
+	--wd-line: light-dark(#d5d8e0, #373c48);
+	--wd-text: light-dark(#1b1e26, #e7e9ef);
+	--wd-quiet: light-dark(#5b6170, #a3a9b8);
+	--wd-accent: light-dark(#1f56c4, #8db4ff);
+	--wd-here: light-dark(#dce8ff, #22355c);
+	--wd-failed: light-dark(#b3261e, #ff9d94);
+	--wd-failed-back: light-dark(#fde4e1, #512421);
+	--wd-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+	container-type: inline-size;
+	/* an app with a modal of its own open may turn them off for the whole page */
+	pointer-events: auto;
+	user-select: text;
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	color: var(--wd-text);
+	background: var(--wd-back);
+	font:
+		15px/1.45 system-ui,
+		sans-serif;
+	text-align: start;
+}
+.webevm-debugger *,
+.webevm-debugger *::before {
+	box-sizing: border-box;
+}
+dialog.webevm-debugger:not([open]) {
+	display: none;
+}
+dialog.webevm-debugger {
+	width: min(1200px, 100%);
+	height: 100dvh;
+	max-width: none;
+	max-height: none;
+	margin: auto;
+	padding: 0;
+	border: 0;
+}
+section.webevm-debugger {
+	height: 100%;
+	min-height: 24rem;
+}
+dialog.webevm-debugger::backdrop {
+	background: rgb(0 0 0 / 0.5);
+}
+@media (min-width: 900px) and (min-height: 600px) {
+	dialog.webevm-debugger {
+		height: min(900px, 92dvh);
+		border: 1px solid var(--wd-line);
+		border-radius: 12px;
+	}
+}
+.webevm-debugger header {
+	display: flex;
+	gap: 12px;
+	align-items: start;
+	padding: 10px 14px;
+	border-bottom: 1px solid var(--wd-line);
+}
+.webevm-debugger h2 {
+	flex: 1;
+	min-width: 0;
+	max-height: 5.6em;
+	margin: 0;
+	padding-block: 8px;
+	overflow: auto;
+	font-size: 17px;
+	line-height: 1.35;
+	font-weight: 650;
+	overflow-wrap: anywhere;
+}
+.webevm-debugger h2[data-failed] {
+	color: var(--wd-failed);
+}
+.webevm-debugger button {
+	min-width: 44px;
+	min-height: 44px;
+	margin: 0;
+	padding: 6px 12px;
+	border: 1px solid var(--wd-line);
+	border-radius: 8px;
+	color: inherit;
+	background: var(--wd-raised);
+	font: inherit;
+	cursor: pointer;
+}
+.webevm-debugger button[aria-disabled='true'] {
+	opacity: 0.5;
+	cursor: default;
+}
+.webevm-debugger :focus-visible {
+	outline: 2px solid var(--wd-accent);
+	outline-offset: 2px;
+}
+/* it takes the focus so that its text is read, and does nothing */
+.webevm-debugger h2:focus-visible {
+	outline: none;
+}
+.webevm-debugger .wd-body {
+	display: grid;
+	flex: 1;
+	grid-template: minmax(14rem, 3fr) minmax(0, 2fr) / minmax(0, 1fr);
+	min-height: 0;
+}
+.webevm-debugger .wd-source {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+}
+.webevm-debugger .wd-file {
+	margin: 0;
+	padding: 8px 14px;
+	color: var(--wd-quiet);
+	font: 13px/1.4 var(--wd-mono);
+	overflow-wrap: anywhere;
+}
+.webevm-debugger .wd-note {
+	margin: 0;
+	padding: 8px 14px;
+	border-inline-start: 3px solid var(--wd-accent);
+	background: var(--wd-raised);
+	font-size: 14px;
+}
+.webevm-debugger .wd-code {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	overscroll-behavior: contain;
+	border-block: 1px solid var(--wd-line);
+	container-type: inline-size;
+	font: 13px/1.6 var(--wd-mono);
+	tab-size: 4;
+}
+.webevm-debugger .wd-code:focus-visible {
+	outline-offset: -2px;
+}
+.webevm-debugger .wd-line {
+	display: flex;
+	width: max-content;
+	min-width: 100%;
+}
+/* it can be read whole, and stays in sight when the others are moved sideways */
+.webevm-debugger .wd-line[aria-current] {
+	position: sticky;
+	inset-inline-start: 0;
+	z-index: 1;
+	width: 100cqw;
+	min-width: 0;
+}
+.webevm-debugger .wd-line[aria-current] code {
+	flex: 1;
+	min-width: 0;
+	padding-inline-end: 10px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.webevm-debugger .wd-line code {
+	padding-inline: 10px 24px;
+	font: inherit;
+	white-space: pre;
+}
+.webevm-debugger .wd-number {
+	position: sticky;
+	inset-inline-start: 0;
+	flex: none;
+	width: 5ch;
+	padding-inline-end: 1ch;
+	color: var(--wd-quiet);
+	background: var(--wd-back);
+	text-align: end;
+	user-select: none;
+}
+.webevm-debugger .wd-line[aria-current],
+.webevm-debugger .wd-line[aria-current] .wd-number {
+	background: var(--wd-here);
+}
+.webevm-debugger .wd-line[data-kind='failed'],
+.webevm-debugger .wd-line[data-kind='failed'] .wd-number {
+	background: var(--wd-failed-back);
+}
+.webevm-debugger .wd-line[aria-current] .wd-number {
+	color: inherit;
+	font-weight: 700;
+}
+.webevm-debugger .wd-comment {
+	color: var(--wd-quiet);
+}
+.webevm-debugger .wd-string,
+.webevm-debugger .wd-number-value {
+	color: light-dark(#8a4b08, #f0b878);
+}
+.webevm-debugger .wd-keyword {
+	color: light-dark(#7a2ba8, #d3a2f2);
+}
+.webevm-debugger .wd-type {
+	color: light-dark(#0b6a63, #7fd3ca);
+}
+.webevm-debugger .wd-bar {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 8px 14px;
+	border-bottom: 1px solid var(--wd-line);
+}
+.webevm-debugger .wd-bar button {
+	flex: 1 1 0;
+	padding-inline: 4px;
+}
+.webevm-debugger .wd-sides {
+	min-height: 0;
+	overflow: auto;
+	overscroll-behavior: contain;
+}
+.webevm-debugger .wd-sides > details {
+	border-bottom: 1px solid var(--wd-line);
+}
+.webevm-debugger .wd-sides > details > summary {
+	padding: 12px 14px;
+	font-weight: 650;
+	cursor: pointer;
+}
+.webevm-debugger .wd-list {
+	padding: 0 14px 10px;
+}
+.webevm-debugger .wd-list dl,
+.webevm-debugger .wd-list p {
+	margin: 0;
+}
+.webevm-debugger .wd-list dl > div {
+	display: grid;
+	grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+	gap: 12px;
+	padding: 6px 0;
+}
+.webevm-debugger .wd-list dl > div + div {
+	border-top: 1px solid var(--wd-line);
+}
+.webevm-debugger dt {
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+.webevm-debugger dt small {
+	display: block;
+	color: var(--wd-quiet);
+	font-weight: 400;
+}
+.webevm-debugger dd {
+	margin: 0;
+	font: 13px/1.5 var(--wd-mono);
+	overflow-wrap: anywhere;
+}
+.webevm-debugger .wd-why {
+	color: var(--wd-quiet);
+	font:
+		14px/1.45 system-ui,
+		sans-serif;
+}
+.webevm-debugger .wd-calls {
+	max-height: 22rem;
+	overflow: auto;
+	margin: 0;
+	padding: 0 14px 12px;
+	list-style: none;
+}
+.webevm-debugger .wd-calls button {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+	align-items: center;
+	width: 100%;
+	border-color: transparent;
+	background: none;
+	text-align: start;
+	overflow-wrap: anywhere;
+}
+.webevm-debugger .wd-calls button[aria-current] {
+	border-color: var(--wd-accent);
+	background: var(--wd-here);
+}
+.webevm-debugger small {
+	flex: none;
+	color: var(--wd-quiet);
+	font-size: 13px;
+}
+.webevm-debugger .wd-said {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+.webevm-debugger .wd-waiting,
+.webevm-debugger .wd-empty {
+	display: grid;
+	gap: 6px;
+	margin: 0;
+	padding: 18px 14px;
+	font:
+		15px/1.45 system-ui,
+		sans-serif;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+@container (min-width: 900px) {
+	.webevm-debugger .wd-body {
+		grid-template: minmax(0, 1fr) / minmax(0, 3fr) minmax(0, 2fr);
+	}
+	.webevm-debugger .wd-sides {
+		border-inline-start: 1px solid var(--wd-line);
+	}
+	.webevm-debugger .wd-bar {
+		border-bottom: 0;
+	}
+	.webevm-debugger .wd-bar button {
+		flex: 0 1 auto;
+		padding-inline: 14px;
+	}
+}
+
+/* a phone on its side: the code, then the lists, in one scroll */
+@media (max-height: 480px) {
+	.webevm-debugger .wd-body {
+		display: block;
+		overflow: auto;
+	}
+	.webevm-debugger .wd-code {
+		flex: none;
+		height: 60vh;
+	}
+	.webevm-debugger .wd-sides {
+		overflow: visible;
+	}
+	.webevm-debugger h2 {
+		max-height: 2.9em;
+	}
+}
