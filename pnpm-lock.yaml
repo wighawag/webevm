@@ -90,6 +90,40 @@ importers:
         specifier: 2.45.0
         version: 2.45.0(typescript@5.9.3)(zod@4.4.3)
 
+  packages/debugger:
+    dependencies:
+      solidity-debug-wasm:
+        specifier: ^0.1.0
+        version: 0.1.0
+    devDependencies:
+      '@playwright/test':
+        specifier: ^1.60.0
+        version: 1.60.0
+      '@types/node':
+        specifier: ^25.2.0
+        version: 25.9.13
+      as-soon:
+        specifier: ^0.1.5
+        version: 0.1.6
+      esbuild:
+        specifier: ^0.28.0
+        version: 0.28.0
+      evm2-wasm:
+        specifier: ^0.3.0
+        version: 0.3.0
+      prettier:
+        specifier: ^3.8.0
+        version: 3.8.3
+      typescript:
+        specifier: ^5.3.3
+        version: 5.9.3
+      viem:
+        specifier: ^2.45.0
+        version: 2.45.0(typescript@5.9.3)(zod@4.4.3)
+      webevm:
+        specifier: workspace:*
+        version: link:../webevm
+
   packages/devnode:
     dependencies:
       '@eip-1193/over-port':
@@ -3225,6 +3259,10 @@ packages:
 
   solidity-comments-extractor@0.0.8:
     resolution: {integrity: sha512-htM7Vn6LhHreR+EglVMd2s+sZhcXAirB1Zlyrv5zBuTxieCvjfnRpd7iZk75m/u6NOlEyQ94C6TWbBn2cY7w8g==}
+
+  solidity-debug-wasm@0.1.0:
+    resolution: {integrity: sha512-nWUObtQHNneJMA6hezGUY/35RIVXpYbjvF0UfEDgBU9YruLdT33jMBlSbu2XjPY9jtIQmCE8jwuXFl6Uu27SqA==}
+    hasBin: true
 
   sonic-boom@4.2.1:
     resolution: {integrity: sha512-w6AxtubXa2wTXAUsZMMWERrsIRAdrK0Sc+FUytWvYAhBJLyuI4llrMIC1DtlNSdI99EI86KZum2MMq3EAZlF9Q==}
@@ -8197,6 +8235,8 @@ snapshots:
   solidity-ast@0.4.62: {}
 
   solidity-comments-extractor@0.0.8: {}
+
+  solidity-debug-wasm@0.1.0: {}
 
   sonic-boom@4.2.1:
     dependencies:
