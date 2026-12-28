@@ -40,7 +40,7 @@
 		"src"
 	],
 	"dependencies": {
-		"solidity-debug-wasm": "^0.1.0"
+		"solidity-debug-wasm": "^0.2.0"
 	},
 	"devDependencies": {
 		"@playwright/test": "^1.60.0",

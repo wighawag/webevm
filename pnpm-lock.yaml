@@ -93,8 +93,8 @@ importers:
   packages/debugger:
     dependencies:
       solidity-debug-wasm:
-        specifier: ^0.1.0
-        version: 0.1.0
+        specifier: ^0.2.0
+        version: 0.2.0
     devDependencies:
       '@playwright/test':
         specifier: ^1.60.0
@@ -3260,8 +3260,8 @@ packages:
   solidity-comments-extractor@0.0.8:
     resolution: {integrity: sha512-htM7Vn6LhHreR+EglVMd2s+sZhcXAirB1Zlyrv5zBuTxieCvjfnRpd7iZk75m/u6NOlEyQ94C6TWbBn2cY7w8g==}
 
-  solidity-debug-wasm@0.1.0:
-    resolution: {integrity: sha512-nWUObtQHNneJMA6hezGUY/35RIVXpYbjvF0UfEDgBU9YruLdT33jMBlSbu2XjPY9jtIQmCE8jwuXFl6Uu27SqA==}
+  solidity-debug-wasm@0.2.0:
+    resolution: {integrity: sha512-/1Ciueh/mMKWr5Dr3R6GCdzy73gIT7VJB2AVBU4oNhAqZZT+wa/RBvpSFaEQi1gm0e1Ee5BcTnrFSWzWcGCFbQ==}
     hasBin: true
 
   sonic-boom@4.2.1:
@@ -8236,7 +8236,7 @@ snapshots:
 
   solidity-comments-extractor@0.0.8: {}
 
-  solidity-debug-wasm@0.1.0: {}
+  solidity-debug-wasm@0.2.0: {}
 
   sonic-boom@4.2.1:
     dependencies:
