@@ -1,6 +1,6 @@
 {
 	"name": "@webevm/debugger",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Opens a failed transaction in its Solidity source, in the page that sent it: the line, the variables, the calls. No framework.",
 	"keywords": [
 		"ethereum",
