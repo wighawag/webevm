@@ -428,9 +428,35 @@ test('is light or dark as the page is, not as the system', async ({app}) => {
 	await app.evaluate(() => {
 		const sheet = new CSSStyleSheet();
 		sheet.replaceSync(':root{color-scheme:dark}');
-		document.adoptedStyleSheets = [sheet];
+		document.adoptedStyleSheets.push(sheet);
 	});
 	expect(await back()).not.toBe(light);
+});
+
+test('has its colours whatever a bundler does to its style file, and lets an app change them', async ({
+	app,
+}) => {
+	const style = readFileSync(
+		new URL('../src/style.css', import.meta.url),
+		'utf8',
+	);
+	// Vite writes it for older browsers, in a way that needs more of the app
+	expect(style).not.toContain('light-dark(');
+	await app.evaluate(() => {
+		const sheet = new CSSStyleSheet();
+		sheet.replaceSync('.webevm-debugger { --wd-back: rgb(1, 2, 3) }');
+		document.adoptedStyleSheets = [sheet];
+	});
+	await open(app, 'Game', 'fine');
+	await expect(app.locator('dialog')).toHaveCSS(
+		'background-color',
+		'rgb(1, 2, 3)',
+	);
+	await expect(app.locator('dialog')).toHaveCSS('color', 'rgb(27, 30, 38)');
+	await app.keyboard.press('Escape');
+	await expect(app.locator('dialog')).toHaveCount(0);
+	// its own went with it
+	expect(await app.evaluate(() => document.adoptedStyleSheets.length)).toBe(1);
 });
 
 test('draws no source that is not what it looks like', async ({app}) => {
