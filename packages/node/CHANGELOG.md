@@ -1,5 +1,16 @@
 # @webevm/node
 
+## 0.8.0
+
+### Minor Changes
+
+- 7b260b9: `webevmRecordingTracer`: every step of a transaction as evm2-wasm recorded it, about 15 bytes each, for a debugger that needs them all. It is bytes in a page or a Worker, and hex from webevm-node. It is webevm's own, and may change.
+
+### Patch Changes
+
+- Updated dependencies [7b260b9]
+  - webevm@0.21.0
+
 ## 0.7.1
 
 ### Patch Changes
