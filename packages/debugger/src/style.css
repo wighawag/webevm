@@ -1,13 +1,5 @@
+/* The colours are in colours.ts, which says why. */
 .webevm-debugger {
-	--wd-back: light-dark(#ffffff, #16181d);
-	--wd-raised: light-dark(#f3f4f7, #20232b);
-	--wd-line: light-dark(#d5d8e0, #373c48);
-	--wd-text: light-dark(#1b1e26, #e7e9ef);
-	--wd-quiet: light-dark(#5b6170, #a3a9b8);
-	--wd-accent: light-dark(#1f56c4, #8db4ff);
-	--wd-here: light-dark(#dce8ff, #22355c);
-	--wd-failed: light-dark(#b3261e, #ff9d94);
-	--wd-failed-back: light-dark(#fde4e1, #512421);
 	--wd-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 	container-type: inline-size;
 	/* an app with a modal of its own open may turn them off for the whole page */
@@ -192,13 +184,13 @@ dialog.webevm-debugger::backdrop {
 }
 .webevm-debugger .wd-string,
 .webevm-debugger .wd-number-value {
-	color: light-dark(#8a4b08, #f0b878);
+	color: var(--wd-number);
 }
 .webevm-debugger .wd-keyword {
-	color: light-dark(#7a2ba8, #d3a2f2);
+	color: var(--wd-keyword);
 }
 .webevm-debugger .wd-type {
-	color: light-dark(#0b6a63, #7fd3ca);
+	color: var(--wd-type);
 }
 .webevm-debugger .wd-bar {
 	display: flex;

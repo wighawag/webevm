@@ -16,6 +16,7 @@ import {
 	type WasmSource,
 } from 'solidity-debug-wasm';
 import {wasmUrl} from 'solidity-debug-wasm/wasm-url';
+import {addColours} from './colours.js';
 import {el, messageOf} from './dom.js';
 import {Panel} from './panel.js';
 
@@ -121,6 +122,7 @@ export function openDebugger(options: DebuggerOptions): Debugger {
 		session?.close();
 		if (root instanceof HTMLDialogElement && root.open) root.close();
 		root.remove();
+		removeColours();
 		if (!element) {
 			// what had the focus may be in a debugger that is closed since
 			const back = before?.isConnected ? before : focusBefore.get(root);
@@ -164,6 +166,7 @@ export function openDebugger(options: DebuggerOptions): Debugger {
 		'focusin',
 	])
 		root.addEventListener(type, (event) => event.stopPropagation());
+	const removeColours = addColours();
 	(element ?? document.body).append(root);
 	if (root instanceof HTMLDialogElement) root.showModal();
 	focusBefore.set(root, focusBefore.get(root) ?? before);
